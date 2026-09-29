@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LifeGenes</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <!-- Inline SVG icons, referenced with <use href="#i-..."> -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4.5v15l12-7.5z" fill="currentColor"/></symbol>
+      <symbol id="i-pause" viewBox="0 0 24 24"><path d="M7 4h3.5v16H7zM13.5 4H17v16h-3.5z" fill="currentColor"/></symbol>
+      <symbol id="i-step" viewBox="0 0 24 24"><path d="M5 4.5v15l10-7.5z M16.5 4.5H20v15h-3.5z" fill="currentColor"/></symbol>
+      <symbol id="i-restart" viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.4-5.7M4 4v5h5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+      <symbol id="i-cell" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="12" r="2.5" fill="currentColor"/><path d="M12 1v3M12 20v3M1 12h3M20 12h3" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+      <symbol id="i-virus" viewBox="0 0 24 24"><circle cx="12" cy="12" r="5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 2v5M12 17v5M2 12h5M17 12h5M4.9 4.9l3.5 3.5M15.6 15.6l3.5 3.5M4.9 19.1l3.5-3.5M15.6 8.4l3.5-3.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+      <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="16" cy="6" r="2" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="10" cy="12" r="2" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="18" cy="18" r="2" fill="none" stroke="currentColor" stroke-width="2"/></symbol>
+      <symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6v.6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="12" cy="17" r="1.2" fill="currentColor"/></symbol>
+      <symbol id="i-theme-system" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8 20h8M12 16v4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+      <symbol id="i-theme-light" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+      <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+      <symbol id="i-expand" viewBox="0 0 24 24"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+      <symbol id="i-shrink" viewBox="0 0 24 24"><path d="M9 4v5H4M20 9h-5V4M15 20v-5h5M4 15h5v5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+      <symbol id="i-logout" viewBox="0 0 24 24"><path d="M14 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4M10 16l-4-4 4-4M6 12h10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+      <symbol id="i-theme-dark" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></symbol>
+    </defs>
+  </svg>
+
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span class="brand-name">LifeGenes</span>
+        <span class="brand-version" id="app-version" title="Web port version: see Changelog.md"></span>
+      </div>
+
+      <!-- Delphi: Panel1 buttons. Those that change the world are only built for a signed-in
+           admin (/admin): see the templates at the end. -->
+      <div class="controls" id="controls" role="toolbar" aria-label="Simulation">
+        <button class="btn" data-control="cellinfo" title="Click on the world to inspect a cell" aria-pressed="false" disabled><svg><use href="#i-cell"/></svg><span>Inspect</span></button>
+      </div>
+
+      <!-- Delphi: MainMenu1 (Biology, Help). Save/Load, Save Picture, Compact view are out of scope. -->
+      <div class="actions" id="actions">
+        <button class="btn" id="fullscreen-toggle" aria-pressed="true" title="Full screen zoom (F)"><svg><use href="#i-shrink"/></svg><span>Fullscreen</span></button>
+        <button class="btn btn-icon" id="theme-toggle" title="Theme: system"><svg><use href="#i-theme-system"/></svg></button>
+        <div class="dropdown">
+          <button class="btn btn-icon" title="Help" aria-haspopup="menu"><svg><use href="#i-help"/></svg></button>
+          <div class="dropdown-menu" role="menu">
+            <button role="menuitem" data-action="dnaStats">DNA statistics</button>
+            <button role="menuitem" data-action="species">Number of unique species</button>
+            <button role="menuitem" data-action="about">About</button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <main class="layout">
+      <div class="main-col">
+        <section class="world-card">
+          <!-- Delphi: Image1MouseUp cycles these modes; the list is a web shortcut -->
+          <div class="world-toolbar">
+            <label class="view-select">
+              <span>View</span>
+              <select id="view-mode" disabled></select>
+            </label>
+            <button class="btn btn-sm" id="zoom-open" hidden disabled title="Open the zoom window">Zoom</button>
+            <span class="world-hint" id="world-hint">Left click: next view · Right click: zoom here · Arrow keys move the zoom</span>
+          </div>
+          <div class="world-body">
+            <div class="world-frame">
+              <!-- Delphi: Image1, 729x422 -->
+              <canvas id="world" width="729" height="422"></canvas>
+              <div class="zoom-box" id="zoom-box" hidden title="Zoom window: drag to move"></div>
+            </div>
+            <!-- Delphi zoomed Image1 itself (V_Type = 0); here the zoom has a window of its own -->
+            <!-- as high as the world picture; cells drawn and animated by the browser
+                 (cells2.js), 16 px each -->
+            <section class="zoom-panel" id="zoom-panel" aria-label="Zoom" hidden>
+              <canvas id="zoom" title="Click a cell to inspect it · Right click: cells 2× larger / back"></canvas>
+              <div class="zoom-head">
+                <span class="zoom-coords" id="zoom-coords"></span>
+                <button class="btn btn-sm btn-icon" id="zoom-full" title="Full screen zoom (F)"><svg><use href="#i-expand"/></svg></button>
+                <button class="btn btn-sm btn-icon" id="zoom-close" title="Close the zoom window"><svg><use href="#i-close"/></svg></button>
+              </div>
+            </section>
+          </div>
+        </section>
+
+        <!-- Delphi: GroupBox1 (Global Info): DoStatVis pages (Edit8/24/25) and graphs (Image2) -->
+        <section class="card global-info" aria-labelledby="gi-title">
+          <div class="card-head">
+            <h2 id="gi-title">Global Info</h2>
+            <span class="stats-meta" id="stats-meta"></span>
+          </div>
+          <p class="empty" id="stats-empty">Statistics appear every 50 iterations once the world is running.</p>
+          <ul class="stats-list" id="stats-list"></ul>
+          <div class="graph-grid" id="graph-grid"></div>
+        </section>
+      </div>
+
+      <!-- Delphi: GroupBox5 (Current Cell), filled by ShowBioInfo -->
+      <aside class="card side-panel" aria-labelledby="cell-title">
+        <div class="card-head">
+          <h2 id="cell-title">Current Cell <span class="cell-coords" id="cell-coords"></span></h2>
+          <div class="cell-actions" id="cell-actions" hidden>
+            <!-- Delphi: MCoPShadowButton5 (CellInfoForm), MCoPShadowButton6 (close) -->
+            <button class="btn btn-sm" id="cell-details">Details</button>
+            <button class="btn btn-sm btn-icon" id="cell-close" title="Deselect the cell"><svg><use href="#i-close"/></svg></button>
+          </div>
+        </div>
+        <div class="side-body">
+          <p class="empty" id="cell-empty">Turn on <b>Inspect</b> and click a cell in the world to see its DNA and state.</p>
+          <div id="cell-info" hidden>
+            <div class="env-grid">
+              <div class="env-item" title="Content of carbon dioxide"><span>CO</span><b id="env-co"></b></div>
+              <div class="env-item" title="Content of oxygen"><span>O</span><b id="env-o"></b></div>
+              <div class="env-item" title="Content of biological waste (detritus)"><span>BIOD</span><b id="env-biod"></b></div>
+              <div class="env-item env-tinted" id="env-light-box" title="Luminosity"><span>Light</span><b id="env-light"></b></div>
+              <div class="env-item env-tinted" id="env-temp-box" title="Temperature"><span>Temp</span><b id="env-temp"></b></div>
+            </div>
+            <p class="empty cell-free" id="cell-free">No cell at this point.</p>
+            <div id="cell-live">
+              <!-- the cell enlarged, drawn like the zoom window (cells2.js) -->
+              <canvas class="cell-view" id="cell-view" role="img" aria-label="The selected cell, enlarged"></canvas>
+              <div class="cell-stats">
+                <div><span>Age</span><b id="cell-age"></b></div>
+                <div><span>Mass</span><b id="cell-mass"></b></div>
+                <div><span>Energy</span><b id="cell-energy"></b></div>
+                <div><span>Evo</span><b id="cell-evo"></b></div>
+              </div>
+              <div class="bar-row"><span>Adulthood</span><div class="bar"><i id="bar-adult"></i></div><small id="bar-adult-text"></small></div>
+              <div class="bar-row"><span>Health</span><div class="bar bar-health"><i id="bar-health"></i></div><small id="bar-health-text"></small></div>
+              <div class="dna-head">DNA</div>
+              <div class="dna-grid" id="dna-grid"></div>
+              <div class="dna-detail" id="dna-detail"></div>
+            </div>
+          </div>
+        </div>
+      </aside>
+    </main>
+
+    <!-- Delphi: StatusBar1, plus the world state and messages Delphi wrote over the picture.
+         Stays at the bottom of the window while the page scrolls. -->
+    <footer class="metrics">
+      <div class="metric"><span class="metric-label">Iteration</span><span class="metric-value" id="m-its">—</span></div>
+      <div class="metric"><span class="metric-label">FPS</span><span class="metric-value" id="m-speed">—</span></div>
+      <div class="metric"><span class="metric-label">Cells</span><span class="metric-value" id="m-cells">—</span></div>
+      <!-- season, substance flow, no viruses, gravity, no predators, errors -->
+      <div class="indicators" id="indicators" aria-label="World state"></div>
+      <!-- Delphi: Label7 (Run, Pause, the view mode after a click, hints) -->
+      <div class="metric-message" id="message" role="status" hidden></div>
+      <label class="metric metric-select metric-refresh" title="How often the world picture is refreshed">
+        <span class="metric-label">Refresh</span>
+        <select id="frame-interval">
+          <option value="100">0.1 s</option>
+          <option value="250">0.25 s</option>
+          <option value="500">0.5 s</option>
+          <option value="1000">1 s</option>
+          <option value="2000">2 s</option>
+        </select>
+      </label>
+      <label class="metric metric-select" title="Mix part of the previous picture into each new one while the world runs">
+        <span class="metric-label">Motion blur</span>
+        <select id="motion-blur">
+          <option value="0">Off</option>
+          <option value="0.25">Low</option>
+          <option value="0.45">Medium</option>
+          <option value="0.65">High</option>
+        </select>
+      </label>
+      <div class="metric metric-conn"><span class="dot" id="conn-dot"></span><span id="conn-text">Connecting…</span></div>
+    </footer>
+  </div>
+
+  <!-- Delphi: Form2 (CellInfoForm.dfm), "Current Cell Info" -->
+  <dialog id="cell-dialog" class="cell-dialog">
+    <div class="dialog-head">
+      <h3 id="cell-dialog-title">Current Cell Info</h3>
+      <div class="tabs" id="cell-tabs" role="tablist"></div>
+    </div>
+    <div class="cell-dialog-body" id="cell-dialog-body"></div>
+    <div class="dialog-actions">
+      <button class="btn" id="cell-dialog-refresh">Refresh</button>
+      <button class="btn btn-primary" id="cell-dialog-close">Close</button>
+    </div>
+  </dialog>
+
+  <!-- Delphi: Form3 (ParamsForm.dfm), "World settings". Built from GET /api/settings. -->
+  <dialog id="settings-dialog" class="settings-dialog" aria-labelledby="settings-title">
+    <div class="dialog-head">
+      <h3 id="settings-title">World settings</h3>
+      <div class="tabs" id="settings-tabs" role="tablist"></div>
+    </div>
+    <div class="settings-body" id="settings-body"></div>
+    <div class="dialog-actions">
+      <!-- Delphi: BitBtn1 "Restart world", BitBtn2 "Apply settings" -->
+      <button class="btn" id="settings-restart" title="Start a new world with these settings">Restart world</button>
+      <span class="settings-note" id="settings-note" role="status"></span>
+      <button class="btn" id="settings-close">Close</button>
+      <button class="btn btn-primary" id="settings-apply" title="Apply to the running world">Apply settings</button>
+    </div>
+  </dialog>
+
+  <!-- /admin without a session -->
+  <dialog id="login-dialog" class="login-dialog" aria-labelledby="login-title">
+    <form id="login-form">
+      <h3 id="login-title">Admin sign-in</h3>
+      <p id="login-text">The controls of the world are for the admin. Enter the password, or just watch.</p>
+      <input type="password" id="login-password" autocomplete="current-password" placeholder="Password" required>
+      <p class="login-error" id="login-error" role="alert"></p>
+      <div class="dialog-actions">
+        <a class="btn" href="/">Just watch</a>
+        <button class="btn btn-primary" id="login-submit">Sign in</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Admin controls, built only after the server confirms the sign-in -->
+  <template id="tpl-admin-controls">
+    <div class="segmented">
+      <button class="btn" data-control="start" title="Start" disabled><svg><use href="#i-play"/></svg><span>Start</span></button>
+      <button class="btn" data-control="pause" title="Pause" disabled><svg><use href="#i-pause"/></svg><span>Pause</span></button>
+    </div>
+    <button class="btn" data-control="step" title="Step one iteration" disabled><svg><use href="#i-step"/></svg><span>Step</span></button>
+    <button class="btn" data-control="restart" title="Restart world" disabled><svg><use href="#i-restart"/></svg><span>Restart</span></button>
+    <button class="btn btn-danger" data-control="doomsday" title="Doomsday: turn 5000 random cells into viruses" disabled><svg><use href="#i-virus"/></svg><span>Doomsday</span></button>
+    <span class="divider" aria-hidden="true"></span>
+  </template>
+  <template id="tpl-admin-actions">
+    <label class="switch" title="Restart the world automatically when all cells die">
+      <input type="checkbox" id="autorestart" checked disabled>
+      <span class="switch-track"></span>
+      <span>Auto restart</span>
+    </label>
+    <button class="btn btn-icon" data-action="settings" title="World settings" disabled><svg><use href="#i-settings"/></svg></button>
+    <button class="btn btn-icon" data-action="logout" title="Sign out"><svg><use href="#i-logout"/></svg></button>
+  </template>
+
+  <dialog id="msgbox">
+    <form method="dialog">
+      <h3 id="msgbox-title"></h3>
+      <p id="msgbox-text"></p>
+      <div class="dialog-actions"><button class="btn btn-primary">OK</button></div>
+    </form>
+  </dialog>
+</body>
+</html>

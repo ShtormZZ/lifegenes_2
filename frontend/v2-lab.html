@@ -1,0 +1,266 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LifeGenes zoom v2 lab</title>
+  <style>
+    body { margin: 0; padding: 20px; background: #111316; color: #d8dce2; font: 13px/1.4 system-ui, sans-serif; }
+    h1 { font-size: 16px; margin: 0 0 4px; }
+    p { margin: 0 0 14px; color: #8b93a0; }
+    .row { display: flex; gap: 24px; align-items: flex-start; flex-wrap: wrap; }
+    .stage { position: relative; }
+    canvas { display: block; background: #000; border-radius: 8px; }
+    #big { width: 792px; height: 660px; }
+    .label {
+      position: absolute; transform: translateX(-50%); font-size: 10px; color: #aeb6c2;
+      white-space: nowrap; pointer-events: none; text-shadow: 0 1px 2px #000;
+    }
+    .side { display: flex; flex-direction: column; gap: 8px; }
+    .meta { color: #8b93a0; font-variant-numeric: tabular-nums; }
+  </style>
+</head>
+<body>
+  <h1>Zoom v2 lab</h1>
+  <p>Synthetic cells in every state, drawn by <code>cells2.js</code> as the zoom window draws them. The events replay every
+    <select id="period">
+      <option value="250">0.25 s</option>
+      <option value="500">0.5 s</option>
+      <option value="1000">1 s</option>
+      <option value="2000">2 s</option>
+      <option value="2600" selected>2.6 s</option>
+    </select>
+    (the time between packets: the animations take a share of it, a move all of it).</p>
+  <div class="row">
+    <div class="stage" id="stage"><canvas id="big"></canvas></div>
+    <div class="side">
+      <b>Real size (16 px per cell, as in the zoom window)</b>
+      <canvas id="small"></canvas>
+      <span class="meta" id="meta"></span>
+    </div>
+  </div>
+  <script type="module">
+    import { CellsView, F, EV } from '/cells2.js';
+
+    const COLS = 9;           // samples per row; a free cell between samples
+    const ROWS = 15;
+    const IW = COLS * 2;      // inner window size in cells
+    const IH = ROWS * 2 - 1 + 1;
+    const W = IW + 2;         // with the border
+    const H = IH + 2;
+    const STRIDE = 22;
+
+    const bytes = new Uint8Array(W * H * STRIDE);
+    for (let ly = 0; ly < H; ly += 1) {
+      for (let lx = 0; lx < W; lx += 1) {
+        const o = (ly * W + lx) * STRIDE;
+        bytes[o + 14] = 8 + Math.round(26 * lx / W);   // O
+        bytes[o + 15] = 14;                             // CO
+        bytes[o + 16] = 8 + Math.round(26 * ly / H);   // BIOD
+      }
+    }
+
+    function cell(lx, ly, f) {
+      const o = (ly * W + lx) * STRIDE;
+      const mass = f.mass ?? 6;
+      bytes[o] = (f.dead ? 0 : F.ALIVE) | (f.flags ?? F.MATURE);
+      bytes[o + 1] = f.food ?? 0;
+      bytes[o + 2] = mass;
+      bytes[o + 3] = f.life ?? mass;
+      const e = f.energy ?? 180;
+      bytes[o + 4] = e & 255;
+      bytes[o + 5] = e >> 8;
+      [bytes[o + 6], bytes[o + 7], bytes[o + 8]] = f.mods ?? [0, 0, 0];
+      bytes[o + 10] = f.ev ?? 0;
+      bytes[o + 11] = (f.moveDir ?? 0) | ((f.parentDir ?? 0) << 4);
+      bytes[o + 12] = (f.attackDir ?? 0) | ((f.infectDir ?? 0) << 4);
+      bytes[o + 13] = (f.attackKind ?? 0) | ((f.deathKind ?? 0) << 4);
+      bytes[o + 17] = f.prot ?? 0;
+      [bytes[o + 18], bytes[o + 19]] = f.at ?? [0, 0];
+      bytes[o + 20] = f.face ?? (f.ev & EV.MOVE ? f.moveDir : 0);
+      bytes[o + 21] = f.sensors ?? 0;
+    }
+
+    const samples = [
+      // food types
+      ['CO eater', { food: 0 }], ['O eater', { food: 1 }], ['BIOD eater', { food: 2 }],
+      ['predator', { food: 3 }], ['parasite', { food: 4 }], ['BIOD→O', { food: 5 }],
+      ['small predator', { food: 6 }], ['virus', { food: 2, flags: F.MATURE | F.VIRUS }],
+      ['doomsday virus', { food: 7, flags: F.MATURE | F.VIRUS }],
+      // mass
+      ['mass 1', { mass: 1, flags: 0 }], ['mass 2', { mass: 2, flags: 0 }], ['mass 4', { mass: 4, flags: 0 }],
+      ['mass 6', { mass: 6 }], ['mass 8', { mass: 8 }], ['mass 10', { mass: 10 }],
+      ['mass 13', { mass: 13 }], ['mass 16', { mass: 16 }], ['mass 20', { mass: 20 }],
+      // energy
+      ['energy 0', { food: 2, mass: 10, energy: 0 }], ['energy 20', { food: 2, mass: 10, energy: 20 }],
+      ['energy 60', { food: 2, mass: 10, energy: 60 }], ['energy 120', { food: 2, mass: 10, energy: 120 }],
+      ['energy 180', { food: 2, mass: 10, energy: 180 }], ['energy 300', { food: 2, mass: 10, energy: 300 }],
+      ['old', { food: 2, flags: F.MATURE | F.OLD }], ['memory', { food: 2, flags: F.MATURE | F.MEMORY }],
+      ['old, low energy', { food: 1, energy: 30, flags: F.MATURE | F.OLD }],
+      // health
+      ['health 100%', { mass: 12, life: 12 }], ['health 75%', { mass: 12, life: 9 }],
+      ['health 50%', { mass: 12, life: 6 }], ['health 25%', { mass: 12, life: 3, flags: F.MATURE | F.LOWLIFE }],
+      ['health 0%', { mass: 12, life: 0, flags: F.MATURE | F.LOWLIFE }],
+      ['attacked', { mass: 9, flags: F.MATURE | F.ATTACKED }],
+      ['hit', { mass: 9, ev: EV.HIT }], ['infected', { food: 0, mass: 9, ev: EV.INFECTED }],
+      ['low + attacked', { mass: 9, life: 3, flags: F.MATURE | F.LOWLIFE | F.ATTACKED }],
+      // modules
+      ['young', { mass: 10, flags: 0 }], ['young + child mod', { mass: 10, flags: 0, mods: [7, 0, 0] }],
+      ['adult', { mass: 10 }], ['adult + 1 mod', { mass: 10, mods: [0, 12, 0] }],
+      ['adult + 2 mods', { mass: 10, mods: [0, 12, 40] }], ['adult + 2 mods', { mass: 16, food: 3, mods: [0, 3, 57] }],
+      ['message', { mass: 8, ev: EV.MSG }], ['message', { mass: 4, food: 5, ev: EV.MSG }],
+      ['msg + moved', { mass: 8, food: 1, ev: EV.MSG | EV.MOVE, moveDir: 4 }],
+      // movement and birth
+      ['moved up', { mass: 6, ev: EV.MOVE, moveDir: 1 }], ['moved down', { mass: 6, ev: EV.MOVE, moveDir: 2 }],
+      ['moved left', { mass: 6, ev: EV.MOVE, moveDir: 3 }], ['moved right', { mass: 6, ev: EV.MOVE, moveDir: 4 }],
+      ['moved, small', { mass: 2, flags: 0, ev: EV.MOVE, moveDir: 4 }],
+      ['born (budding)', { mass: 1, flags: F.NEW, ev: EV.BORN, parentDir: 3 }],
+      ['born (division)', { mass: 3, flags: F.NEW, ev: EV.BORN, parentDir: 2 }],
+      ['born', { mass: 1, flags: F.NEW, ev: EV.BORN }],
+      ['born virus', { mass: 2, flags: F.NEW | F.VIRUS, ev: EV.BORN, parentDir: 1 }],
+      // chemical protection: partial, then full
+      ['prot CO', { mass: 12, prot: 1 }], ['prot O', { mass: 12, prot: 2 }],
+      ['prot CO+O', { mass: 12, prot: 3 }], ['prot BIOD', { mass: 12, prot: 4 }],
+      ['prot all', { mass: 12, prot: 5 }], ['full CO', { mass: 12, prot: 6 }],
+      ['full O', { mass: 12, prot: 7 }], ['full CO+O', { mass: 12, prot: 8 }],
+      ['full BIOD', { mass: 12, prot: 9 }],
+      ['full all', { mass: 12, prot: 10 }], ['full O, 50%', { mass: 12, life: 6, prot: 7 }],
+      ['full all, young', { mass: 12, flags: 0, prot: 10 }],
+      // all-time modules
+      ['lifetime', { mass: 12, at: [5, 0] }], ['healing', { mass: 12, at: [21, 0] }],
+      ['2nd only: sensors', { mass: 12, at: [0, 63] }], ['birth en. + repro', { mass: 12, at: [25, 34] }],
+      ['move + mass disc.', { mass: 12, at: [47, 55] }],
+      ['everything', { mass: 16, food: 1, prot: 7, at: [10, 43], mods: [0, 12, 40] }],
+      // deaths
+      ['died: divided', { dead: true, flags: F.NEW, ev: EV.DIED, deathKind: 1 }],
+      ['died: killed', { dead: true, flags: F.NEW, ev: EV.DIED, deathKind: 2 }],
+      ['died', { dead: true, flags: F.NEW, ev: EV.DIED, deathKind: 3 }],
+      // the inside turns where the cell goes (drawn going down)
+      ['stays', { mass: 14, flags: F.MATURE | F.MEMORY, at: [10, 43], mods: [0, 12, 40] }],
+      ['going down', { mass: 14, flags: F.MATURE | F.MEMORY, at: [10, 43], mods: [0, 12, 40], ev: EV.MOVE, moveDir: 2 }],
+      ['going left', { mass: 14, flags: F.MATURE | F.MEMORY, at: [10, 43], mods: [0, 12, 40], ev: EV.MOVE, moveDir: 3 }],
+      ['going right', { mass: 14, flags: F.MATURE | F.MEMORY, at: [10, 43], mods: [0, 12, 40], ev: EV.MOVE, moveDir: 4 }],
+      ['going up', { mass: 14, flags: F.MATURE | F.MEMORY, at: [10, 43], mods: [0, 12, 40], ev: EV.MOVE, moveDir: 1 }],
+      ['wants left', { mass: 14, at: [10, 43], mods: [0, 12, 40], face: 3 }],
+      ['young, going right', { mass: 10, flags: 0, at: [47, 0], mods: [7, 0, 0], ev: EV.MOVE, moveDir: 4 }],
+      // eyes: one per sensor that is not disabled, from mass 4
+      ['1 sensor', { mass: 12, sensors: 1 }], ['2 sensors', { mass: 12, sensors: 2 }],
+      ['3 sensors', { mass: 12, sensors: 3 }], ['4 sensors', { mass: 12, sensors: 4 }],
+      ['mass 3: none', { mass: 3, flags: 0, sensors: 4 }], ['mass 4', { mass: 4, flags: 0, sensors: 4 }],
+      ['2, going left', { mass: 14, mods: [0, 12, 40], at: [10, 0], sensors: 2, ev: EV.MOVE, moveDir: 3 }],
+      ['3, going up', { mass: 14, mods: [0, 12, 40], at: [10, 0], sensors: 3, ev: EV.MOVE, moveDir: 1 }],
+      ['1, going right', { mass: 14, mods: [0, 12, 40], at: [10, 0], sensors: 1, ev: EV.MOVE, moveDir: 4 }],
+      // the protective membrane: darker with less energy, half as much as the body
+      ['full O, E 0', { mass: 12, prot: 7, energy: 0 }],
+      ['full O, E 60', { mass: 12, prot: 7, energy: 60 }],
+      ['full O, E 300', { mass: 12, prot: 7, energy: 300 }],
+      ['full all, E 0', { mass: 12, prot: 10, energy: 0 }],
+      ['full all, E 60', { mass: 12, prot: 10, energy: 60 }],
+      ['full all, E 300', { mass: 12, prot: 10, energy: 300 }],
+      ['full CO+O, E 0', { mass: 12, prot: 8, energy: 0 }],
+      ['full CO+O, E 300', { mass: 12, prot: 8, energy: 300 }],
+      ['prot CO+O, E 0', { mass: 12, prot: 3, energy: 0 }],
+      // the inside is as bright as the body: energy
+      ['inside, energy 0', { mass: 14, food: 2, flags: F.MATURE | F.MEMORY, mods: [0, 12, 40], at: [10, 43], sensors: 3, energy: 0 }],
+      ['inside, energy 20', { mass: 14, food: 2, flags: F.MATURE | F.MEMORY, mods: [0, 12, 40], at: [10, 43], sensors: 3, energy: 20 }],
+      ['inside, energy 60', { mass: 14, food: 2, flags: F.MATURE | F.MEMORY, mods: [0, 12, 40], at: [10, 43], sensors: 3, energy: 60 }],
+      ['inside, energy 120', { mass: 14, food: 2, flags: F.MATURE | F.MEMORY, mods: [0, 12, 40], at: [10, 43], sensors: 3, energy: 120 }],
+      ['inside, energy 180', { mass: 14, food: 2, flags: F.MATURE | F.MEMORY, mods: [0, 12, 40], at: [10, 43], sensors: 3, energy: 180 }],
+      ['inside, energy 300', { mass: 14, food: 2, flags: F.MATURE | F.MEMORY, mods: [0, 12, 40], at: [10, 43], sensors: 3, energy: 300 }],
+      // weapons: of the food type, and smaller of the adult modules
+      ['predator', { food: 3, mass: 14, sensors: 2 }], ['small predator', { food: 6, mass: 10 }],
+      ['parasite', { food: 4, mass: 12 }], ['killer 35', { mass: 12, mods: [0, 35, 0] }],
+      ['poison 19', { mass: 12, mods: [0, 19, 0] }], ['guard 71', { mass: 12, mods: [0, 71, 0] }],
+      ['scavenger 55', { mass: 12, mods: [0, 55, 0] }], ['parasite 57', { mass: 12, mods: [0, 57, 0] }],
+      ['poison + killer', { mass: 14, mods: [0, 19, 35] }],
+      ['predator + 20 + 56', { food: 3, mass: 16, mods: [0, 20, 56], sensors: 3 }],
+      ['predator, E 20', { food: 3, mass: 14, energy: 20 }],
+      ['predator, going left', { food: 3, mass: 14, ev: EV.MOVE, moveDir: 3 }],
+      ['young: food only', { food: 4, mass: 8, flags: 0, mods: [1, 35, 0] }],
+      ['predator, mass 3', { food: 3, mass: 3, flags: 0 }],
+    ];
+    // attacks and infections, each with its victim in the free cell to the right
+    const pairs = [
+      ['eats →', { food: 3, mass: 10, ev: EV.ATTACK, attackDir: 4, attackKind: 1 }, { food: 0, mass: 4, ev: EV.HIT }],
+      ['bites →', { food: 4, mass: 8, ev: EV.ATTACK, attackDir: 4, attackKind: 2 }, { food: 1, mass: 7, ev: EV.HIT }],
+      ['poisons →', { food: 2, mass: 8, mods: [0, 19, 0], ev: EV.ATTACK, attackDir: 4, attackKind: 3 }, { food: 6, mass: 7, ev: EV.HIT }],
+      ['kills →', { food: 1, mass: 12, mods: [0, 35, 0], ev: EV.ATTACK, attackDir: 4, attackKind: 4 }, { food: 0, mass: 5, ev: EV.HIT }],
+      ['scavenges →', { food: 0, mass: 10, mods: [0, 55, 0], ev: EV.ATTACK, attackDir: 4, attackKind: 5 }, { food: 1, mass: 4, life: 1, ev: EV.HIT }],
+      ['sucks →', { food: 2, mass: 10, mods: [0, 57, 0], ev: EV.ATTACK, attackDir: 4, attackKind: 6 }, { food: 0, mass: 8, ev: EV.HIT }],
+      ['predator + poison →', { food: 3, mass: 14, mods: [0, 19, 0], ev: EV.ATTACK, attackDir: 4, attackKind: 1 }, { food: 0, mass: 6, ev: EV.HIT }],
+      ['eats while going ↓', { food: 3, mass: 12, ev: EV.ATTACK | EV.MOVE, moveDir: 2, attackDir: 4, attackKind: 1 }, { food: 0, mass: 5, ev: EV.HIT }],
+      ['infects →', { food: 2, mass: 6, flags: F.MATURE | F.VIRUS, ev: EV.INFECT, infectDir: 4 }, { food: 0, mass: 8, ev: EV.INFECTED }],
+      ['selected', { food: 5, mass: 9 }, null],
+    ];
+
+    const labels = [];
+    let i = 0;
+    for (const [label, f] of samples) {
+      const lx = 1 + (i % COLS) * 2;
+      const ly = 1 + Math.floor(i / COLS) * 2;
+      cell(lx, ly, f);
+      labels.push([label, lx, ly]);
+      i += 1;
+    }
+    i = Math.ceil(i / COLS) * COLS;
+    let selected = null;
+    for (const [label, a, b] of pairs) {
+      const lx = 1 + (i % COLS) * 2;
+      const ly = 1 + Math.floor(i / COLS) * 2;
+      cell(lx, ly, a);
+      if (b) cell(lx + 1, ly, b);
+      else selected = { x: lx, y: ly };
+      labels.push([label, lx + (b ? 0.5 : 0), ly]);
+      i += 1;
+    }
+    const rowsUsed = Math.ceil(i / COLS) * 2;
+
+    const header = { x0: 0, y0: 0, w: W, h: Math.min(H, rowsUsed + 2), stride: STRIDE };
+    // sunlight from 12 at the top down to 0 at the bottom, as the rows of a world go
+    header.sun = Array.from({ length: header.h }, (_, ly) => 12 * (1 - ly / (header.h - 1)));
+    const big = document.getElementById('big');
+    const S = 44;
+    big.style.width = `${IW * S}px`;
+    big.style.height = `${(header.h - 2) * S}px`;
+    const small = document.getElementById('small');
+    small.style.width = `${IW * 16}px`;
+    small.style.height = `${(header.h - 2) * 16}px`;
+
+    const stage = document.getElementById('stage');
+    for (const [text, lx, ly] of labels) {
+      const el = document.createElement('div');
+      el.className = 'label';
+      el.textContent = text;
+      el.style.left = `${(lx - 0.5) * S}px`;
+      el.style.top = `${(ly - 0.5) * S + S * 0.62}px`;
+      stage.append(el);
+    }
+
+    const views = [new CellsView(big), new CellsView(small)];
+    fetch('/api/info').then((r) => r.json()).then((info) => views.forEach((v) => v.setPalette(info.colors))).catch(() => {});
+    const play = () => {
+      for (const v of views) {
+        v.resize();
+        v.setSelected(selected);
+        v.update(header, bytes);
+      }
+    };
+    const periodSelect = document.getElementById('period');
+    let timer = 0;
+    const replay = () => {
+      const ms = Number(periodSelect.value);
+      views.forEach((v) => v.setPeriod(ms));
+      clearInterval(timer);
+      play();
+      timer = setInterval(play, ms);
+    };
+    periodSelect.addEventListener('change', replay);
+    replay();
+    setInterval(() => {
+      document.getElementById('meta').textContent =
+        `draw: ${views[0].frameMs.toFixed(2)} ms (big), ${views[1].frameMs.toFixed(2)} ms (small)`;
+    }, 500);
+    window.__views = views;
+  </script>
+</body>
+</html>

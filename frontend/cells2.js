@@ -1,0 +1,1037 @@
+// Zoom window v2: the cells are drawn here, in the browser, from the records the server
+// sends (backend zoom2.py: CELL_DTYPE, row by row, the window with a 1-cell border),
+// and animated with requestAnimationFrame between packets. Not in Delphi; the page shows
+// only this look (Delphi's frames, v1, are drawn by the server for its tools).
+//
+// What a cell shows:
+//   size - mass (1 tiny, 10 medium, 20 the largest);  colour - food type, muted;
+//   brightness - energy (almost black without it), for the body and everything inside;
+//   membrane - thin while young, thick when adult; redder as health (Life / Mass) drops;
+//     coloured by chemical protection (DNA[6]): CO yellow, O blue, BIOD magenta, CO+O
+//     yellow and blue segments, everything white; pale for a partial protection, bright
+//     with a glow for a full one (200);
+//   reddish grey cracks bending from the membrane to the centre - more, longer and less
+//     transparent as health drops;
+//   inside - the child module (young cell) or up to two adult modules; they drift a little
+//     while the cell stands still;
+//   two small circles at the top - the all-time modules (DNA[8], DNA[9]), when present;
+//   eyes - small circles on the membrane, one per sensor that is not disabled (from mass
+//     4): 1 at the bottom, 2 at the bottom left and right (90° apart), 3 at 120°, 4 at 90°;
+//   weapons in front, out of the membrane: a predator (and a small predator) two red
+//     mandibles, a parasite one red spike; smaller at the side of their adult module: the
+//     killer (35) mandibles, the parasite (57) and the energy vampire (48) a red spike,
+//     the poisons (19, 20) and the guard (71) a green spike, the scavengers (55, 56) three
+//     small spikes; as bright as the body (energy);
+//   the inside, the eyes and the weapons turn where the cell goes (Delphi's cellv): the
+//   cell is drawn going down (eyes in front, the all-time modules at its back); going left
+//   it turns 90° clockwise, right 90° counter-clockwise, up 180°. Without a move it turns
+//   back. A cell that attacked without moving turns to its victim first, then strikes with
+//   the weapon it attacked with (the food's attack is shown before a module's);
+//   red dots in random places - it was attacked (5) or hit this time (10);  tail - it moved (points where it came from, wiggles);
+//   glow - it sent a message;  and short animations of moving, birth (with a light trail
+//   from the parent), attack, infection and death.
+
+// CELL_DTYPE byte offsets
+const STRIDE_DEFAULT = 20;
+const O_FLAGS = 0; const O_FOOD = 1; const O_MASS = 2; const O_LIFE = 3; const O_ENERGY = 4;
+const O_MOD0 = 6; const O_MOD1 = 7; const O_MOD2 = 8; const O_EV = 10;
+const O_DIR1 = 11; const O_DIR2 = 12; const O_KIND = 13; const O_R = 14;
+const O_PROT = 17; const O_AT1 = 18; const O_AT2 = 19; const O_FACE = 20; const O_SENSORS = 21;
+
+export const F = { ALIVE: 1, NEW: 2, MATURE: 4, ATTACKED: 8, VIRUS: 16, LOWLIFE: 32, MEMORY: 64, OLD: 128 };
+export const EV = { MOVE: 1, BORN: 2, ATTACK: 4, HIT: 8, INFECT: 16, INFECTED: 32, MSG: 64, DIED: 128 };
+// Delphi's pos: 1 up, 2 down, 3 left, 4 right
+const DIRS = [[0, 0], [0, -1], [0, 1], [-1, 0], [1, 0]];
+// how the inside of a cell is turned for each direction (drawn going down; canvas
+// angles are clockwise): up 180°, down 0, left 90° clockwise, right 90° counter-clockwise
+const FACE_ANGLE = [0, Math.PI, 0, Math.PI / 2, -Math.PI / 2];
+
+// Delphi BIOCOLOR_* (food types 0..6, 7 = Doomsday); /api/info sends the same tables
+const FOOD_RGB = [[20, 200, 20], [180, 200, 20], [20, 160, 250], [220, 20, 20],
+  [150, 20, 20], [160, 30, 250], [220, 90, 20], [0, 40, 20]];
+const VIRUS_RGB = [0, 220, 190];
+
+// Chemical protection (DNA[6], LifeThreads Iteration): what from, and whether it is full
+// (Def* = 200) or a few points over BioDef. 0 and values over 10: none.
+const P_CO = [255, 225, 40];
+const P_O = [40, 125, 255];
+const P_BIOD = [255, 70, 235];
+const P_ALL = [250, 250, 255];
+const PROTECTION = [null,
+  [[P_CO], false], [[P_O], false], [[P_CO, P_O], false], [[P_BIOD], false], [[P_ALL], false],
+  [[P_CO], true], [[P_O], true], [[P_CO, P_O], true], [[P_BIOD], true], [[P_ALL], true]];
+const DAMAGE_RGB = [235, 45, 35];
+const DAMAGE_LINE_RGB = '95, 40, 42'; // the health lines: reddish grey
+
+// Weapons: what an attack was made with (zoom2.py W_*, the attack kind) and what a cell
+// carries: its food type, main size, or an adult module, smaller.
+const W = { EAT: 1, BITE: 2, POISON: 3, KILLER: 4, SCAVENGER: 5, PARASITE: 6 };
+const MOD_WEAPON = { 19: W.POISON, 20: W.POISON, 71: W.POISON, 35: W.KILLER,
+  55: W.SCAVENGER, 56: W.SCAVENGER, 48: W.PARASITE, 57: W.PARASITE };
+const WEAPON_RED = [200, 18, 22];
+const WEAPON_GREEN = [70, 215, 45];
+const WEAPON_BONE = [235, 220, 185];
+const WEAPON = { // [shape, colour, size]
+  [W.EAT]: ['mandibles', WEAPON_RED, 1],
+  [W.BITE]: ['spike', WEAPON_RED, 1],
+  [W.POISON]: ['spike', WEAPON_GREEN, 0.9],
+  [W.KILLER]: ['mandibles', WEAPON_RED, 0.9],
+  [W.SCAVENGER]: ['spikes', WEAPON_BONE, 0.9],
+  [W.PARASITE]: ['spike', WEAPON_RED, 0.9],
+};
+// the burst where the blow lands
+const STRIKE_RGB = { [W.EAT]: [255, 70, 50], [W.BITE]: [255, 110, 60], [W.POISON]: [80, 230, 90],
+  [W.KILLER]: [255, 70, 50], [W.SCAVENGER]: [235, 210, 160], [W.PARASITE]: [255, 110, 60] };
+
+// The weapons of cell c, each {w, at}: `at` - where on the front, radians from its middle
+// (positive: the left side of a cell going down, where gene 14's module is drawn). The
+// food's weapon is in the middle, a module's at its side; a virus has none.
+function weaponsOf(c) {
+  const list = [];
+  if (c.flags & F.VIRUS) return list;
+  const food = c.food === 3 || c.food === 6 ? W.EAT : c.food === 4 ? W.BITE : 0;
+  if (food) list.push({ w: food, slot: 0, at: 0 });
+  if (c.flags & F.MATURE) {
+    const w1 = MOD_WEAPON[c.mods[1]];
+    const w2 = c.mods[2] !== c.mods[1] ? MOD_WEAPON[c.mods[2]] : undefined;
+    const side = food ? 0.9 : (w1 && w2 ? 0.5 : 0);
+    if (w1) list.push({ w: w1, slot: 1, at: side });
+    if (w2) list.push({ w: w2, slot: 2, at: -side });
+  }
+  return list;
+}
+
+// All-time modules (DNA[8], DNA[9]; cellinfo._alltime_module_text), a colour per kind
+function alltimeRgb(v) {
+  if (v >= 1 && v <= 20) return [255, 210, 60];    // extra lifetime
+  if (v === 21 || v === 22) return [255, 90, 120]; // rapid healing
+  if (v >= 23 && v <= 32) return [255, 150, 50];   // energy accumulation before birth
+  if (v >= 33 && v <= 38) return [120, 255, 90];   // rapid reproduction
+  if (v >= 39 && v <= 41) return [60, 230, 190];   // mature mass reduction
+  if (v >= 42 && v <= 45) return [170, 120, 255];  // shock resistance
+  if (v >= 46 && v <= 50) return [90, 200, 255];   // movement discount
+  if (v >= 51 && v <= 53) return [225, 225, 225];  // mutation resistance
+  if (v >= 54 && v <= 58) return [210, 160, 100];  // mass maintenance discount
+  if (v >= 59 && v <= 62) return [245, 130, 245];  // energy accumulation (with memory)
+  if (v === 63) return [0, 255, 255];              // free sensors
+  if (v === 64) return [150, 110, 70];             // cuckoo
+  return null;
+}
+
+const mix = (a, b, t) => a.map((v, i) => Math.round(v + (b[i] - v) * t));
+const dim = (rgb, k) => rgb.map((v) => Math.round(v * k));
+const rgba = ([r, g, b], a = 1) => `rgba(${r}, ${g}, ${b}, ${a})`;
+
+// Animation lengths follow the tempo: the time between packets, measured (the page's
+// interval, or more when the world is slower). A move takes all of it, so the cells go
+// on moving until the next packet instead of jumping and standing still. The rest take a
+// share of it, up to a limit.
+const PERIOD_MS = 500;      // until measured
+const PERIOD_MIN_MS = 80;
+const PERIOD_MAX_MS = 2000;
+const PERIOD_GAP_MS = 3000; // a longer gap is a pause, not the tempo
+const PERIOD_WEIGHT = 0.3;  // of the newest gap in the average
+const ANIM_SHARE = 0.95;    // the animations end a little before the next packet
+const TEMPO = { // [share of the time, limit ms]
+  move: [1, Infinity],
+  turn: [0.6, 800],
+  aim: [0.35, 450], // an attacker turns to its victim, then strikes
+  birth: [0.8, 900],
+  trail: [1, 1600], // the light trail of a birth
+  attack: [0.7, 700],
+  strike: [1, 1000],
+  infect: [0.95, 1000],
+  death: [0.95, 1000],
+};
+const HIT_MS = 1400; // states, not moves: fixed (each packet starts them again)
+const MAX_CANVAS_PX = 16e6;
+
+// Background: the substances (0..40 per channel) plus white sunlight, up to +30% of white
+// at light 12 and more; no light, no change.
+const SUN_FULL = 12;
+const SUN_WHITE = 0.3 * 255;
+
+function lengths(period) {
+  const d = period * ANIM_SHARE;
+  return Object.fromEntries(Object.entries(TEMPO).map(([k, [share, max]]) => [k, Math.min(d * share, max)]));
+}
+
+// eyes: where they sit on the membrane, clockwise from the bottom, by the number of sensors
+const EYES = [[], [0], [-45, 45], [0, 120, 240], [-45, 45, 135, 225]]
+  .map((list) => list.map((deg) => [-Math.sin(deg * Math.PI / 180), Math.cos(deg * Math.PI / 180)]));
+const EYE_RGB = [235, 240, 225];
+const EYES_FROM_MASS = 4;
+// body lightness without energy and with the most of it
+const L_MIN = 0.07;
+const L_MAX = 0.57;
+const MEMORY_RGB = [245, 130, 245];
+const GLOW_MS = 1100;
+// modules drift inside a cell standing still: this far (of the radius), coming back in
+const DRIFT = 0.07;
+const DRIFT_IN_MS = 700;
+const TRAIL_RGB = '215, 212, 195'; // the trail of a birth
+
+const clamp = (v, a, b) => Math.min(Math.max(v, a), b);
+const easeOut = (p) => 1 - (1 - p) ** 3;
+// moves and turns: soft at both ends, but not to a stop, so a cell that moves packet
+// after packet only slows down a little between them
+const easeMove = (p) => 0.3 * p + 0.7 * (0.5 - 0.5 * Math.cos(Math.PI * p));
+const easeOutBack = (p) => { const c = 1.7; return 1 + (c + 1) * (p - 1) ** 3 + c * (p - 1) ** 2; };
+
+function rgbToHsl([r, g, b]) {
+  r /= 255; g /= 255; b /= 255;
+  const max = Math.max(r, g, b); const min = Math.min(r, g, b);
+  const l = (max + min) / 2;
+  if (max === min) return [0, 0, l];
+  const d = max - min;
+  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+  let h;
+  if (max === r) h = (g - b) / d + (g < b ? 6 : 0);
+  else if (max === g) h = (b - r) / d + 2;
+  else h = (r - g) / d + 4;
+  return [h * 60, s, l];
+}
+
+const hsl = (h, s, l, a = 1) => `hsla(${h.toFixed(1)}, ${(s * 100).toFixed(1)}%, ${(l * 100).toFixed(1)}%, ${a})`;
+
+// A small deterministic hash: the same cell keeps the same cracks, dots and phase.
+function hash(x, y, k = 0) {
+  let n = (x * 374761393 + y * 668265263 + k * 2147483647) | 0;
+  n = Math.imul(n ^ (n >>> 13), 1274126177);
+  return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
+}
+
+export class CellsView {
+  constructor(canvas) {
+    this.canvas = canvas;
+    this.ctx = canvas.getContext('2d');
+    this.bg = document.createElement('canvas');
+    this.bgCtx = this.bg.getContext('2d');
+    this.sprites = new Map();
+    this.cells = [];
+    this.packet = null;
+    this.t0 = 0;
+    this.serial = 0; // packets so far
+    this.selected = null;
+    this.running = false;
+    this.food = FOOD_RGB.map(rgbToHsl);
+    this.modules = null;
+    this.frameMs = 0; // measured drawing time, for the lab page
+    this.period = PERIOD_MS; // between packets, ms: the average of the measured gaps
+    this.lastAt = 0; // when the last packet came
+    this.len = lengths(this.period); // animation lengths of the current packet
+    this.resize();
+  }
+
+  // The expected time between packets, ms (the page's interval): measuring starts from it.
+  setPeriod(ms) {
+    this.period = clamp(ms, PERIOD_MIN_MS, PERIOD_MAX_MS);
+    this.lastAt = 0; // the gap before the next packet was under the old one
+  }
+
+  // colours from /api/info: { food: [[r, g, b] x 8], module: [[r, g, b] ...] }
+  setPalette(colors) {
+    if (colors?.food) this.food = colors.food.map(rgbToHsl);
+    if (colors?.module) this.modules = colors.module;
+    this.sprites.clear();
+  }
+
+  // Canvas pixels: 2-3 per CSS pixel, fewer for a full screen zoom that would pass
+  // MAX_CANVAS_PX (each frame copies the whole canvas).
+  resize() {
+    const w = Math.round(this.canvas.clientWidth || 384);
+    const h = Math.round(this.canvas.clientHeight || w);
+    const most = Math.sqrt(MAX_CANVAS_PX / (w * h));
+    const ratio = Math.max(1, Math.min(clamp(Math.max(2, window.devicePixelRatio || 1), 2, 3), most));
+    const cw = Math.round(w * ratio);
+    const ch = Math.round(h * ratio);
+    if (this.canvas.width !== cw || this.canvas.height !== ch) {
+      this.canvas.width = cw;
+      this.canvas.height = ch;
+      this.sprites.clear();
+    }
+  }
+
+  // The selected cell, in world coordinates ({x, y}) or null.
+  setSelected(sel) {
+    this.selected = sel ? { x: sel.x, y: sel.y } : null;
+  }
+
+  // A packet: header {x0, y0, w, h, stride, sun}, bytes: w x h records, row by row;
+  // sun: the light of each row (h values), none: dark.
+  update(header, bytes) {
+    this.resize();
+    const moved = this.packet && (this.packet.x0 !== header.x0 || this.packet.y0 !== header.y0);
+    const now = performance.now();
+    const gap = now - this.lastAt;
+    if (this.lastAt && gap < PERIOD_GAP_MS) {
+      this.period += (clamp(gap, PERIOD_MIN_MS, PERIOD_MAX_MS) - this.period) * PERIOD_WEIGHT;
+    }
+    this.lastAt = now;
+    const carry = this.carry(now);
+    this.packet = header;
+    this.t0 = now;
+    this.len = lengths(this.period);
+    this.serial = (this.serial + 1) | 0; // new random places for the red dots
+    this.animate = !moved; // after the window moved, no slides from the old places
+    const stride = header.stride || STRIDE_DEFAULT;
+    const { w, h } = header;
+    // background: one pixel per cell, scaled up smoothly
+    if (this.bg.width !== w || this.bg.height !== h) {
+      this.bg.width = w;
+      this.bg.height = h;
+    }
+    const img = this.bgCtx.createImageData(w, h);
+    const light = Array.from({ length: h }, (_, ly) =>
+      Math.round(SUN_WHITE * clamp((header.sun?.[ly] || 0) / SUN_FULL, 0, 1)));
+    const cells = [];
+    for (let i = 0; i < w * h; i += 1) {
+      const o = i * stride;
+      const white = light[(i - (i % w)) / w];
+      img.data[i * 4] = bytes[o + O_R] + white;
+      img.data[i * 4 + 1] = bytes[o + O_R + 1] + white;
+      img.data[i * 4 + 2] = bytes[o + O_R + 2] + white;
+      img.data[i * 4 + 3] = 255;
+      const flags = bytes[o + O_FLAGS];
+      const ev = bytes[o + O_EV];
+      if (!(flags & F.ALIVE) && !(flags & F.NEW) && !(ev & EV.DIED)) continue;
+      const lx = i % w;
+      const ly = (i - lx) / w;
+      const c = {
+        lx, ly, flags, ev,
+        food: bytes[o + O_FOOD],
+        mass: bytes[o + O_MASS],
+        life: bytes[o + O_LIFE],
+        energy: bytes[o + O_ENERGY] | (bytes[o + O_ENERGY + 1] << 8),
+        mods: [bytes[o + O_MOD0], bytes[o + O_MOD1], bytes[o + O_MOD2]],
+        moveDir: bytes[o + O_DIR1] & 15,
+        parentDir: bytes[o + O_DIR1] >> 4,
+        attackDir: bytes[o + O_DIR2] & 15,
+        infectDir: bytes[o + O_DIR2] >> 4,
+        attackKind: bytes[o + O_KIND] & 15,
+        deathKind: bytes[o + O_KIND] >> 4,
+        prot: stride > O_PROT ? bytes[o + O_PROT] : 0,
+        at: stride > O_AT2 ? [bytes[o + O_AT1], bytes[o + O_AT2]] : [0, 0],
+        sensors: stride > O_SENSORS ? Math.min(bytes[o + O_SENSORS], 4) : 0,
+        seed: hash(header.x0 + lx, header.y0 + ly),
+      };
+      c.weapons = weaponsOf(c);
+      const moving = c.ev & EV.MOVE && c.moveDir;
+      const [dx, dy] = moving ? DIRS[c.moveDir] : [0, 0];
+      // how the cell was drawn a moment ago, where it was in the last packet
+      const before = carry.get(`${header.x0 + lx - dx},${header.y0 + ly - dy}`);
+      c.wasStill = before ? before.still : true;
+      this.turn(c, stride > O_FACE ? bytes[o + O_FACE] : 0, before);
+      // where it slides from, in cells: the last move, and the rest of the last slide
+      // when this packet came before it ended
+      if (flags & F.ALIVE && !(ev & EV.BORN)) {
+        const fx = -dx + (before ? before.dx : 0);
+        const fy = -dy + (before ? before.dy : 0);
+        if (fx || fy) c.from = [fx, fy];
+      }
+      cells.push(c);
+    }
+    this.bgCtx.putImageData(img, 0, 0);
+    this.cells = cells;
+    this.start();
+  }
+
+  // How each living cell of the current packet is drawn at `now`, by its world "x,y":
+  // {dx, dy} - how far it still has to slide (cells), angle - how it is turned.
+  carry(now) {
+    const out = new Map();
+    const pk = this.packet;
+    if (!pk) return out;
+    const age = now - this.t0;
+    for (const c of this.cells) {
+      if (!(c.flags & F.ALIVE)) continue;
+      const [dx, dy] = this.animate ? this.slide(c, age) : [0, 0];
+      out.set(`${pk.x0 + c.lx},${pk.y0 + c.ly}`, { dx, dy, angle: this.angleAt(c, age), still: !(c.ev & EV.MOVE) });
+    }
+    return out;
+  }
+
+  // How far from its place the cell is drawn, in cells: sliding in from where it was
+  // (c.from), or a newborn from its parent.
+  slide(c, age) {
+    if (c.ev & EV.BORN) {
+      if (!c.parentDir) return [0, 0];
+      const q = 0.55 * (1 - easeOut(clamp(age / this.len.birth, 0, 1)));
+      const [dx, dy] = DIRS[c.parentDir];
+      return [dx * q, dy * q];
+    }
+    if (!c.from) return [0, 0];
+    const q = 1 - easeMove(clamp(age / this.len.move, 0, 1));
+    return [c.from[0] * q, c.from[1] * q];
+  }
+
+  angleAt(c, age) {
+    const p = this.animate ? easeMove(clamp(age / (c.turnLen || this.len.turn), 0, 1)) : 1;
+    return c.angle0 + (c.angle - c.angle0) * p;
+  }
+
+  // Where the cell is turned (c.angle) and where it turns from (c.angle0): to its victim
+  // when it attacked without moving; else the direction of its planned or made move, or
+  // of the move since the last packet; none: going down. `before`: how it was drawn at its
+  // last place (carry). An attacker that has to turn strikes after the turn (c.delay).
+  turn(c, face, before) {
+    const aim = Boolean(c.ev & EV.ATTACK && c.attackDir && !(c.ev & EV.MOVE));
+    let dir = face >= 1 && face <= 4 ? face : (c.ev & EV.MOVE ? c.moveDir : 0);
+    if (aim) dir = c.attackDir;
+    c.angle = FACE_ANGLE[dir] || 0;
+    c.angle0 = before === undefined ? c.angle : before.angle;
+    // the short way round (a half turn goes clockwise)
+    let d = c.angle - c.angle0;
+    while (d > Math.PI + 1e-6) d -= 2 * Math.PI;
+    while (d <= -Math.PI + 1e-6) d += 2 * Math.PI;
+    c.angle0 = c.angle - d;
+    c.turnLen = aim ? this.len.aim : this.len.turn;
+    c.delay = aim && this.animate && Math.abs(d) > 1e-3 ? this.len.aim : 0;
+    c.attackLen = Math.max(Math.min(this.len.attack, this.len.move - c.delay), 120);
+  }
+
+  // How far the attack of cell c has gone (0..1) at `age`; null: no attack, or it is
+  // still turning to its victim.
+  attackP(c, age) {
+    if (!this.animate || !(c.ev & EV.ATTACK) || !c.attackDir) return null;
+    const t = age - c.delay;
+    return t < 0 ? null : clamp(t / c.attackLen, 0, 1);
+  }
+
+  start() {
+    if (this.running) return;
+    this.running = true;
+    const loop = (now) => {
+      if (!this.running) return;
+      this.draw(now);
+      this.raf = requestAnimationFrame(loop);
+    };
+    this.raf = requestAnimationFrame(loop);
+  }
+
+  stop() {
+    this.running = false;
+    cancelAnimationFrame(this.raf);
+  }
+
+  clear() {
+    this.stop();
+    this.cells = [];
+    this.packet = null;
+    this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+  }
+
+  // --- drawing -----------------------------------------------------------------------
+
+  draw(now) {
+    const start = performance.now();
+    const { ctx, canvas, packet } = this;
+    if (!packet) return;
+    const inner = packet.w - 2;
+    const S = canvas.width / inner; // cell size in canvas pixels
+    const age = now - this.t0;
+    ctx.save();
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    // square cells from the top; the last row may be cut by the canvas
+    ctx.drawImage(this.bg, 1, 1, inner, packet.h - 2, 0, 0, canvas.width, (packet.h - 2) * S);
+
+    // cell centre of window cell (lx, ly); lx, ly = 1 is the first inside the border
+    const cx = (lx) => (lx - 0.5) * S;
+    const cy = (ly) => (ly - 0.5) * S;
+
+    // under the cells: glows and birth trails
+    for (const c of this.cells) {
+      if (!(c.flags & F.ALIVE)) continue;
+      if (c.ev & EV.MSG) this.drawGlow(c, cx(c.lx), cy(c.ly), S, age, now);
+      if (c.ev & EV.BORN && this.animate) this.drawBirthTrail(c, cx(c.lx), cy(c.ly), S, age);
+    }
+    for (const c of this.cells) {
+      if (!(c.flags & F.ALIVE)) {
+        this.drawDeath(c, cx(c.lx), cy(c.ly), S, age);
+        continue;
+      }
+      let x = cx(c.lx);
+      let y = cy(c.ly);
+      let scale = 1;
+      if (this.animate) {
+        const [sx, sy] = this.slide(c, age);
+        x += sx * S;
+        y += sy * S;
+        if (c.ev & EV.BORN) scale = 0.15 + 0.85 * easeOutBack(clamp(age / this.len.birth, 0, 1));
+        const p = this.attackP(c, age);
+        if (p !== null) {
+          const [dx, dy] = DIRS[c.attackDir];
+          const lunge = Math.sin(Math.PI * p) * S * 0.24;
+          x += dx * lunge;
+          y += dy * lunge;
+        }
+      }
+      this.drawCell(c, x, y, S, scale, age, now);
+    }
+    // over the cells: what attacks and infections do to the neighbour
+    if (this.animate) {
+      for (const c of this.cells) {
+        if (!(c.flags & F.ALIVE)) continue;
+        if (c.ev & EV.ATTACK && c.attackDir) this.drawStrike(c, cx(c.lx), cy(c.ly), S, age);
+        if (c.ev & EV.INFECT && c.infectDir) this.drawInfection(c, cx(c.lx), cy(c.ly), S, age);
+      }
+    }
+    this.drawSelection(S, now);
+    ctx.restore();
+    this.frameMs = performance.now() - start;
+  }
+
+  // mass 1: tiny, 10: medium, 20 and more: the largest
+  bodyRadius(c, S) {
+    return S * (0.07 + 0.41 * ((clamp(c.mass, 1, 20) - 1) / 19) ** 0.85);
+  }
+
+  // colour of the body: food hue, muted; lightness from energy
+  bodyColor(c) {
+    const virus = c.flags & F.VIRUS;
+    const [h, s0] = virus ? rgbToHsl(VIRUS_RGB) : this.food[Math.min(c.food, 7)];
+    let s = s0 * (c.food === 7 ? 0.3 : 0.55);
+    if (c.flags & F.OLD) s *= 0.55;
+    const e = clamp(c.energy / 260, 0, 1);
+    const l = L_MIN + (L_MAX - L_MIN) * e ** 0.7; // no energy: almost black
+    return [h, s, l];
+  }
+
+  // How bright the inside is (modules, eyes, nucleus): as bright as the body, 1 at the
+  // most energy, L_MIN / L_MAX (almost black) without it.
+  brightness(c) {
+    return this.bodyColor(c)[2] / L_MAX;
+  }
+
+  // The body with its membrane, pre-drawn once per look (colour, size, damage) and then
+  // only copied: drawing ~1000 gradients and rings per frame would not fit in a frame.
+  sprite(c, r0, S, damage, infected) {
+    const virus = Boolean(c.flags & F.VIRUS);
+    const adult = Boolean(c.flags & F.MATURE);
+    const [h, s, l] = this.bodyColor(c);
+    const lq = Math.round(l * 30);
+    const rq = Math.max(1, Math.round(r0 * 2) / 2);
+    const dq = Math.round(damage * 10);
+    const variant = dq > 0 && !virus ? Math.floor(c.seed * 4) : 0; // turns the health lines
+    const prot = !virus && PROTECTION[c.prot] ? c.prot : 0;
+    const key = `${Math.round(h)}|${Math.round(s * 20)}|${lq}|${rq}|${virus ? 1 : 0}|${dq}|${infected ? 1 : 0}|${adult ? 1 : 0}|${variant}|${prot}`;
+    let sp = this.sprites.get(key);
+    if (sp) return sp;
+    const lw = adult ? Math.max(1.5, S * 0.085) : Math.max(0.8, S * 0.03); // young: thin
+    const glow = prot && PROTECTION[prot][1] ? Math.max(2, S * 0.09) : 0;  // full protection
+    const size = Math.ceil(rq * 2 + lw + 4 + glow * 2);
+    const cv = document.createElement('canvas');
+    cv.width = size;
+    cv.height = size;
+    const g = cv.getContext('2d');
+    const m = size / 2;
+    const L = lq / 30;
+    const grad = g.createRadialGradient(m - rq * 0.35, m - rq * 0.4, rq * 0.1, m, m, rq);
+    grad.addColorStop(0, hsl(h, s, Math.min(L * 1.35 + 0.06, 0.9)));
+    grad.addColorStop(0.65, hsl(h, s, L));
+    grad.addColorStop(1, hsl(h, s * 0.9, Math.max(L - 0.1, 0.03)));
+    g.fillStyle = grad;
+    g.beginPath();
+    if (virus) {
+      const n = 9;
+      for (let i = 0; i <= n * 2; i += 1) {
+        const a = (i / (n * 2)) * Math.PI * 2;
+        const rr = i % 2 ? rq * 0.72 : rq;
+        g.lineTo(m + Math.cos(a) * rr, m + Math.sin(a) * rr);
+      }
+      g.fill();
+    } else {
+      g.arc(m, m, rq, 0, Math.PI * 2);
+      g.fill();
+      // health: cracks from the membrane towards the centre
+      const d = dq / 10;
+      if (dq > 0) this.damageLines(g, m, m, rq, S, d, variant);
+      g.lineWidth = lw;
+      if (prot && !infected) {
+        this.protectedMembrane(g, m, rq, S, prot, d, glow, L);
+      } else {
+        // membrane: its own colour when healthy, redder with damage; teal when infected
+        const mh = infected ? 170 : h + (0 - h) * d;
+        const ms = infected ? 0.75 : s + (0.85 - s) * d;
+        const ml = Math.min(L + 0.2, 0.8) * (1 - d) + 0.5 * d;
+        g.strokeStyle = hsl(mh, ms, ml, 0.95);
+        g.beginPath();
+        g.arc(m, m, rq, 0, Math.PI * 2);
+        g.stroke();
+      }
+    }
+    sp = { canvas: cv, size };
+    if (this.sprites.size > 6000) this.sprites.clear();
+    this.sprites.set(key, sp);
+    return sp;
+  }
+
+  // The membrane of a cell with chemical protection: the colour of what it protects from
+  // (two substances: alternating segments), pale for a partial protection, bright with a
+  // glow for a full one; redder with damage like any membrane. Darker with less energy,
+  // half as much as the body (L: the body's lightness): 1 at the most, ~0.56 without it.
+  protectedMembrane(g, m, rq, S, prot, d, glow, L) {
+    const [colors, full] = PROTECTION[prot];
+    const light = Math.min(0.5 + 0.5 * (L / L_MAX), 1);
+    const seg = colors.length > 1 ? 8 : 1;
+    for (let i = 0; i < seg; i += 1) {
+      let rgb = colors[i % colors.length];
+      if (!full) rgb = mix(rgb, [120, 120, 125], 0.45);
+      rgb = dim(mix(rgb, DAMAGE_RGB, d), light);
+      g.strokeStyle = rgba(rgb, full ? 1 : 0.9);
+      if (glow) {
+        g.shadowColor = rgba(rgb, 0.9);
+        g.shadowBlur = glow;
+      }
+      g.beginPath();
+      if (seg === 1) g.arc(m, m, rq, 0, Math.PI * 2);
+      else g.arc(m, m, rq, (i / seg) * Math.PI * 2 - Math.PI / 2, ((i + 1) / seg) * Math.PI * 2 - Math.PI / 2);
+      g.stroke();
+    }
+    g.shadowBlur = 0;
+    g.shadowColor = 'transparent';
+  }
+
+  // A soft halo (message), pre-drawn per size; its strength is the alpha it is drawn with.
+  glowSprite(r) {
+    const rq = Math.max(1, Math.round(r));
+    const key = `glow|${rq}`;
+    let sp = this.sprites.get(key);
+    if (sp) return sp;
+    const size = Math.ceil(rq * 4.4);
+    const cv = document.createElement('canvas');
+    cv.width = size;
+    cv.height = size;
+    const g = cv.getContext('2d');
+    const m = size / 2;
+    const grad = g.createRadialGradient(m, m, rq * 0.8, m, m, rq * 2.1);
+    grad.addColorStop(0, 'rgba(190, 235, 255, 1)');
+    grad.addColorStop(1, 'rgba(190, 235, 255, 0)');
+    g.fillStyle = grad;
+    g.fillRect(0, 0, size, size);
+    sp = { canvas: cv, size };
+    this.sprites.set(key, sp);
+    return sp;
+  }
+
+  drawCell(c, x, y, S, scale, age, now) {
+    const { ctx } = this;
+    const virus = Boolean(c.flags & F.VIRUS);
+    const breathe = 1 + 0.035 * Math.sin(now / 520 + c.seed * 6.283);
+    const r0 = this.bodyRadius(c, S);
+    const k = scale * breathe;
+    const r = r0 * k;
+    if (r < 0.5) return;
+    const damage = 1 - clamp(c.life / Math.max(c.mass, 1), 0, 1);
+    const infected = Boolean(c.ev & EV.INFECTED) && age < HIT_MS;
+
+    // tail: where the cell came from, wiggling
+    if (c.ev & EV.MOVE && c.moveDir && scale > 0.6) {
+      const [h, s, l] = this.bodyColor(c);
+      this.drawTail(c, x, y, r, S, now, h, s, l);
+    }
+
+    // weapons, under the body: only what sticks out of the membrane shows
+    if (c.weapons.length) {
+      const angle = this.angleAt(c, age);
+      ctx.save();
+      ctx.translate(x, y);
+      if (angle) ctx.rotate(angle);
+      this.drawWeapons(c, r, S, this.brightness(c), age, now);
+      ctx.restore();
+    }
+
+    // body and membrane
+    const sp = this.sprite(c, r0, S, damage, infected);
+    const size = sp.size * k;
+    if (virus) {
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(now / 1800 + c.seed * 6.283);
+      ctx.drawImage(sp.canvas, -size / 2, -size / 2, size, size);
+      ctx.restore();
+    } else {
+      ctx.drawImage(sp.canvas, x - size / 2, y - size / 2, size, size);
+    }
+
+    // the inside and the eyes, turned where the cell goes
+    const inside = r > S * 0.15 && (c.mods.some(Boolean) || c.at.some(Boolean) || c.flags & F.MEMORY);
+    const eyes = c.sensors > 0 && c.mass >= EYES_FROM_MASS;
+    if (inside || eyes) {
+      const angle = this.angleAt(c, age);
+      if (angle) {
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.rotate(angle);
+      }
+      const ix = angle ? 0 : x;
+      const iy = angle ? 0 : y;
+      const light = this.brightness(c);
+      // modules: the child module of a young cell, or the adult modules
+      if (inside) this.drawModules(c, ix, iy, r, S, light, this.drift(c, age), now);
+      if (eyes) this.drawEyes(c, ix, iy, r, S, light);
+
+      // memory: a small nucleus
+      if (inside && c.flags & F.MEMORY && r > S * 0.24) {
+        ctx.fillStyle = rgba(dim(MEMORY_RGB, light), 0.9);
+        ctx.beginPath();
+        ctx.arc(ix, iy - r * 0.28, Math.max(0.8, r * 0.12), 0, Math.PI * 2);
+        ctx.fill();
+      }
+      if (angle) ctx.restore();
+    }
+
+    // attacked: red dots in random places over the body (new places with every packet),
+    // 5 for the attack flag, 10 when it was hit since the last packet (fading)
+    if ((c.flags & F.ATTACKED) || (c.ev & EV.HIT)) {
+      const hit = Boolean(c.ev & EV.HIT);
+      const a = hit ? 1 - clamp(age / HIT_MS, 0, 1) * 0.6 : 0.75;
+      const n = hit ? 10 : 5;
+      const dot = Math.max(0.9, S * 0.045);
+      const k0 = this.serial * 64;
+      ctx.fillStyle = `rgba(255, 45, 45, ${a})`;
+      ctx.beginPath();
+      for (let i = 0; i < n; i += 1) {
+        const ang = hash(c.lx, c.ly, k0 + i * 2) * Math.PI * 2;
+        const d = Math.sqrt(hash(c.lx, c.ly, k0 + i * 2 + 1)) * r * 0.92; // even over the disc
+        const px = x + Math.cos(ang) * d;
+        const py = y + Math.sin(ang) * d;
+        ctx.moveTo(px + dot, py);
+        ctx.arc(px, py, dot, 0, Math.PI * 2);
+      }
+      ctx.fill();
+    }
+  }
+
+  drawTail(c, x, y, r, S, now, h, s, l) {
+    const { ctx } = this;
+    const [dx, dy] = DIRS[c.moveDir];
+    const bx = -dx; // back: where the cell came from
+    const by = -dy;
+    const px = -by; // perpendicular
+    const py = bx;
+    const len = r * 0.8 + S * 0.22;
+    const wig = Math.sin(now / 95 + c.seed * 6.283) * r * 0.45;
+    const x0 = x + bx * r * 0.85;
+    const y0 = y + by * r * 0.85;
+    const x2 = x0 + bx * len + px * wig * 0.6;
+    const y2 = y0 + by * len + py * wig * 0.6;
+    const x1 = x0 + bx * len * 0.5 - px * wig;
+    const y1 = y0 + by * len * 0.5 - py * wig;
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = hsl(h, s, Math.min(l + 0.12, 0.75), 0.9);
+    ctx.lineWidth = Math.max(1, S * 0.075);
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.quadraticCurveTo(x1, y1, x2, y2);
+    ctx.stroke();
+  }
+
+  // Health lines (into a sprite): reddish grey cracks bending from the membrane towards
+  // the centre; the less health (d = 0..1), the more of them, and the longer and less
+  // transparent they are. `variant` turns, jitters and bends them.
+  damageLines(g, x, y, r, S, d, variant) {
+    const n = Math.round(3 + 11 * d);
+    const inner = r * (0.8 - 0.68 * d); // where the lines end: nearer the centre
+    const turn = (variant / 4 + 0.13) * Math.PI * 2;
+    g.strokeStyle = `rgba(${DAMAGE_LINE_RGB}, ${0.14 + 0.46 * d})`;
+    g.lineWidth = Math.max(0.7, S * (0.016 + 0.02 * d));
+    g.lineCap = 'round';
+    g.beginPath();
+    for (let i = 0; i < n; i += 1) {
+      const a = turn + ((i + (hash(variant, i, 40) - 0.5) * 0.5) / n) * Math.PI * 2;
+      const end = inner * (0.85 + 0.3 * hash(variant, i, 60));
+      const bend = (hash(variant, i, 80) - 0.5) * 0.9; // radians the middle turns aside
+      const mid = (r * 0.93 + end) / 2;
+      g.moveTo(x + Math.cos(a) * r * 0.93, y + Math.sin(a) * r * 0.93);
+      g.quadraticCurveTo(x + Math.cos(a + bend) * mid, y + Math.sin(a + bend) * mid,
+        x + Math.cos(a) * end, y + Math.sin(a) * end);
+    }
+    g.stroke();
+  }
+
+  // the colour of module `id`, `light` times as bright (1: as it is)
+  moduleColor(id, alpha = 1, light = 1) {
+    const rgb = this.modules?.[id];
+    if (!rgb) return hsl((id * 47) % 360, 0.6, 0.6 * light, alpha);
+    return rgba(dim(rgb, light), alpha);
+  }
+
+  // How much the modules drift (0..1): not while the cell moves; after it stops, the
+  // drift comes back gradually.
+  drift(c, age) {
+    if (c.ev & EV.MOVE) return 0;
+    return c.wasStill || !this.animate ? 1 : easeOut(clamp(age / DRIFT_IN_MS, 0, 1));
+  }
+
+  // The modules, each drifting slowly around its place (`drift` 0..1, at `now`).
+  drawModules(c, x, y, r, S, light = 1, drift = 0, now = 0) {
+    const { ctx } = this;
+    const mr = Math.max(1, r * 0.22);
+    const at = (k, ox, oy) => {
+      if (!drift) return [x + ox * r, y + oy * r];
+      const ph = c.seed * 40 + k * 2.3;
+      return [x + (ox + DRIFT * drift * Math.sin(now / 950 + ph)) * r,
+        y + (oy + DRIFT * drift * Math.cos(now / 1230 + ph * 1.7)) * r];
+    };
+    const dots = [];
+    if (c.flags & F.MATURE) {
+      if (c.mods[1]) dots.push([c.mods[1], -0.38, 0.22, false]);
+      if (c.mods[2]) dots.push([c.mods[2], 0.38, 0.22, false]);
+    } else if (c.mods[0]) {
+      dots.push([c.mods[0], 0, 0.25, true]);
+    }
+    for (const [k, [id, ox, oy, child]] of dots.entries()) {
+      const [mx, my] = at(k, ox, oy);
+      ctx.beginPath();
+      ctx.arc(mx, my, mr, 0, Math.PI * 2);
+      if (child) {
+        ctx.lineWidth = Math.max(0.8, S * 0.03);
+        ctx.strokeStyle = this.moduleColor(id, 0.9, light);
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = this.moduleColor(id, 0.95, light);
+        ctx.fill();
+        ctx.lineWidth = Math.max(0.6, S * 0.015);
+        ctx.strokeStyle = 'rgba(0, 0, 0, 0.35)';
+        ctx.stroke();
+      }
+    }
+    // all-time modules: two smaller circles at the top, each only when present
+    const ar = Math.max(0.9, r * 0.17);
+    for (let k = 0; k < 2; k += 1) {
+      const rgb = alltimeRgb(c.at[k]);
+      if (!rgb) continue;
+      const [ax, ay] = at(k + 2, k ? 0.3 : -0.3, -0.5);
+      ctx.beginPath();
+      ctx.arc(ax, ay, ar, 0, Math.PI * 2);
+      ctx.fillStyle = rgba(dim(rgb, light), 0.95);
+      ctx.fill();
+      ctx.lineWidth = Math.max(0.6, S * 0.015);
+      ctx.strokeStyle = 'rgba(0, 0, 0, 0.45)';
+      ctx.stroke();
+    }
+  }
+
+  // The weapons of cell c (c.weapons), drawn going down around (0, 0), `light` times as
+  // bright. The one it attacked with strikes: the mandibles open wide and snap shut, a
+  // spike thrusts out and back.
+  drawWeapons(c, r, S, light, age, now) {
+    const { ctx } = this;
+    const p = this.attackP(c, age);
+    for (const { w, at } of c.weapons) {
+      const [shape, rgb, size] = WEAPON[w];
+      const L = (S * 0.05 + r * 0.5) * size; // how far it sticks out
+      const act = p !== null && w === c.attackKind ? p : null;
+      const thrust = act === null ? 1 : 1 + 0.8 * Math.sin(Math.PI * act);
+      ctx.save();
+      ctx.rotate(at);
+      ctx.fillStyle = rgba(dim(rgb, light), 1);
+      ctx.strokeStyle = 'rgba(0, 0, 0, 0.55)';
+      ctx.lineWidth = Math.max(0.6, S * 0.016);
+      ctx.lineJoin = 'round';
+      if (shape === 'mandibles') {
+        this.mandibles(r, L, act, now, c.seed);
+      } else if (shape === 'spike') {
+        this.spike(r, L * thrust, L * 0.6);
+      } else { // three small spikes
+        for (const k of [-1, 0, 1]) {
+          ctx.save();
+          ctx.rotate(k * 0.45);
+          this.spike(r, L * 0.8 * thrust, L * 0.45);
+          ctx.restore();
+        }
+      }
+      ctx.restore();
+    }
+  }
+
+  // One spike from inside the body out to `len` past the membrane, pointing down.
+  spike(r, len, width) {
+    const { ctx } = this;
+    const y0 = r * 0.88;
+    ctx.beginPath();
+    ctx.moveTo(-width / 2, y0);
+    ctx.lineTo(0, r + len);
+    ctx.lineTo(width / 2, y0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  // Two mandibles curving towards each other at the front. `act`: the attack (0..1),
+  // null: they only twitch a little.
+  mandibles(r, L, act, now, seed) {
+    const { ctx } = this;
+    let open = 0.06 * Math.sin(now / 260 + seed * 6.283);
+    if (act !== null) {
+      if (act < 0.45) open = 0.55 * easeOut(act / 0.45);            // open wide
+      else if (act < 0.7) open = 0.55 - 0.75 * ((act - 0.45) / 0.25); // snap shut
+      else open = -0.2 * (1 - (act - 0.7) / 0.3);                      // and let go
+    }
+    const w = L * 0.5;
+    const y0 = r * 0.85;
+    for (const s of [1, -1]) { // 1: the left one; its inner side is towards +x
+      ctx.save();
+      ctx.rotate(s * (0.42 + open));
+      ctx.beginPath();
+      ctx.moveTo(-s * w / 2, y0);
+      ctx.quadraticCurveTo(-s * w * 0.7, r + L * 0.8, s * L * 0.5, r + L * 0.95); // outer edge
+      ctx.quadraticCurveTo(s * w * 0.15, r + L * 0.45, s * w / 2, y0);           // inner edge
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  // Eyes: a small light circle on the membrane per sensor, the cell drawn going down.
+  drawEyes(c, x, y, r, S, light = 1) {
+    const { ctx } = this;
+    const er = Math.max(0.9, S * 0.045, r * 0.19);
+    ctx.fillStyle = rgba(dim(EYE_RGB, light), 0.95);
+    ctx.beginPath();
+    for (const [ex, ey] of EYES[c.sensors]) {
+      const px = x + ex * r;
+      const py = y + ey * r;
+      ctx.moveTo(px + er, py);
+      ctx.arc(px, py, er, 0, Math.PI * 2);
+    }
+    ctx.fill();
+    ctx.lineWidth = Math.max(0.6, S * 0.015);
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.45)';
+    ctx.stroke();
+  }
+
+  drawGlow(c, x, y, S, age, now) {
+    const { ctx } = this;
+    const p = clamp(age / GLOW_MS, 0, 1);
+    const pulse = 0.75 + 0.25 * Math.sin(now / 140 + c.seed * 6.283);
+    const sp = this.glowSprite(this.bodyRadius(c, S));
+    ctx.globalAlpha = 0.5 * (1 - p) ** 1.4 * pulse + 0.08;
+    ctx.drawImage(sp.canvas, x - sp.size / 2, y - sp.size / 2);
+    ctx.globalAlpha = 1;
+  }
+
+  // A newborn: a light trail from where it came from (the parent), fading.
+  drawBirthTrail(c, x, y, S, age) {
+    const p = clamp(age / this.len.trail, 0, 1);
+    if (p >= 1) return;
+    const { ctx } = this;
+    const a = 0.38 * (1 - p) ** 1.5; // faint: a birth is common
+    if (!c.parentDir) { // the parent is not known: a light ring where it appears
+      ctx.strokeStyle = `rgba(${TRAIL_RGB}, ${a})`;
+      ctx.lineWidth = Math.max(1, S * 0.06);
+      ctx.beginPath();
+      ctx.arc(x, y, S * (0.2 + 0.25 * easeOut(p)), 0, Math.PI * 2);
+      ctx.stroke();
+      return;
+    }
+    const [dx, dy] = DIRS[c.parentDir];
+    const px = x + dx * S * 0.85;
+    const py = y + dy * S * 0.85;
+    const grad = ctx.createLinearGradient(px, py, x, y);
+    grad.addColorStop(0, `rgba(${TRAIL_RGB}, 0)`);
+    grad.addColorStop(1, `rgba(${TRAIL_RGB}, ${a})`);
+    ctx.strokeStyle = grad;
+    ctx.lineCap = 'round';
+    ctx.lineWidth = Math.max(1.5, S * 0.2 * (1 - 0.5 * p));
+    ctx.beginPath();
+    ctx.moveTo(px, py);
+    ctx.lineTo(x, y);
+    ctx.stroke();
+  }
+
+  // Where the blow lands, from the moment it is struck (after the attacker's turn).
+  drawStrike(c, x, y, S, age) {
+    if (age < c.delay) return;
+    const p = clamp((age - c.delay) / Math.max(this.len.strike - c.delay, 150), 0, 1);
+    if (p >= 1) return;
+    const { ctx } = this;
+    const [dx, dy] = DIRS[c.attackDir];
+    const tx = x + dx * S * 0.62;
+    const ty = y + dy * S * 0.62;
+    const color = STRIKE_RGB[c.attackKind] || STRIKE_RGB[W.EAT];
+    const a = (1 - p) ** 1.2;
+    const rad = S * (0.12 + 0.3 * easeOut(p));
+    ctx.strokeStyle = `rgba(${color[0]}, ${color[1]}, ${color[2]}, ${a})`;
+    ctx.lineWidth = Math.max(1, S * 0.06);
+    // a burst where the blow lands: three short strokes fanning out
+    for (let k = -1; k <= 1; k += 1) {
+      const ang = Math.atan2(dy, dx) + k * 0.6;
+      ctx.beginPath();
+      ctx.moveTo(tx + Math.cos(ang) * rad * 0.35, ty + Math.sin(ang) * rad * 0.35);
+      ctx.lineTo(tx + Math.cos(ang) * rad, ty + Math.sin(ang) * rad);
+      ctx.stroke();
+    }
+    if (c.attackKind === W.POISON) { // droplets
+      ctx.fillStyle = `rgba(80, 230, 90, ${a})`;
+      for (let k = 0; k < 3; k += 1) {
+        const ang = hash(c.lx, c.ly, 50 + k) * Math.PI * 2;
+        ctx.beginPath();
+        ctx.arc(tx + Math.cos(ang) * rad * 0.7, ty + Math.sin(ang) * rad * 0.7, Math.max(0.8, S * 0.05), 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+
+  drawInfection(c, x, y, S, age) {
+    const p = clamp(age / this.len.infect, 0, 1);
+    if (p >= 1) return;
+    const { ctx } = this;
+    const [dx, dy] = DIRS[c.infectDir];
+    const q = easeOut(p);
+    const bx = x + dx * S * q;
+    const by = y + dy * S * q;
+    const a = 1 - p * 0.7;
+    const g = ctx.createRadialGradient(bx, by, 0, bx, by, S * 0.3);
+    g.addColorStop(0, `rgba(60, 255, 220, ${a})`);
+    g.addColorStop(1, 'rgba(60, 255, 220, 0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(bx, by, S * 0.3, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  drawDeath(c, x, y, S, age) {
+    const p = clamp(age / this.len.death, 0, 1);
+    if (p >= 1 || !this.animate) return;
+    const { ctx } = this;
+    const [h, s] = this.food[Math.min(c.food, 7)];
+    const col = c.deathKind === 2 ? 'rgba(255, 60, 50,' : c.deathKind === 1 ? null : 'rgba(150, 150, 185,';
+    const a = 0.7 * (1 - p) ** 2;
+    const rr = S * (0.15 + 0.4 * easeOut(p));
+    ctx.strokeStyle = col ? `${col} ${a})` : hsl(h, s * 0.6, 0.55, a);
+    ctx.lineWidth = Math.max(1, S * 0.05);
+    ctx.beginPath();
+    ctx.arc(x, y, rr, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = ctx.strokeStyle;
+    for (let k = 0; k < 6; k += 1) {
+      const ang = (k / 6 + c.seed) * Math.PI * 2;
+      ctx.beginPath();
+      ctx.arc(x + Math.cos(ang) * rr * 1.2, y + Math.sin(ang) * rr * 1.2, Math.max(0.7, S * 0.04), 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  drawSelection(S, now) {
+    const sel = this.selected;
+    const pk = this.packet;
+    if (!sel || !pk) return;
+    const lx = sel.x - pk.x0;
+    const ly = sel.y - pk.y0;
+    if (lx < 1 || ly < 1 || lx > pk.w - 2 || ly > pk.h - 2) return;
+    const { ctx } = this;
+    ctx.save();
+    ctx.setLineDash([S * 0.14, S * 0.1]);
+    ctx.lineDashOffset = -now / 40;
+    ctx.lineWidth = Math.max(1, S * 0.05);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.95)';
+    ctx.beginPath();
+    ctx.arc((lx - 0.5) * S, (ly - 0.5) * S, S * 0.56, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+}

@@ -1,0 +1,1151 @@
+import { api } from './api.js';
+import { GRAPHS, drawGraph, legendItems } from './graphs.js';
+import { CellsView } from './cells2.js';
+import { connectLive } from './ws.js';
+
+const DEFAULT_FRAME_INTERVAL_MS = 500;
+
+const $ = (id) => document.getElementById(id);
+
+function messageBox(title, text) {
+  $('msgbox-title').textContent = title;
+  $('msgbox-text').textContent = text;
+  $('msgbox').showModal();
+}
+
+function storageGet(key) {
+  try { return localStorage.getItem(key); } catch { return null; }
+}
+function storageSet(key, value) {
+  try { localStorage.setItem(key, value); } catch { /* storage unavailable */ }
+}
+
+// --- theme: system -> light -> dark; ?theme=light|dark|system overrides -----------
+
+const THEMES = ['system', 'light', 'dark'];
+
+function applyTheme(theme) {
+  if (theme === 'system') delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = theme;
+  const btn = $('theme-toggle');
+  btn.title = `Theme: ${theme}`;
+  btn.querySelector('use').setAttribute('href', `#i-theme-${theme}`);
+  storageSet('theme', theme);
+}
+
+function initialTheme() {
+  const fromUrl = new URLSearchParams(location.search).get('theme');
+  if (THEMES.includes(fromUrl)) return fromUrl;
+  const stored = storageGet('theme');
+  return THEMES.includes(stored) ? stored : 'system';
+}
+
+let theme = initialTheme();
+applyTheme(theme);
+$('theme-toggle').addEventListener('click', () => {
+  theme = THEMES[(THEMES.indexOf(theme) + 1) % THEMES.length];
+  applyTheme(theme);
+});
+
+// --- menu actions -----------------------------------------------------------------
+
+let info = null; // world and picture sizes, About text
+api.info().then((i) => {
+  info ??= i;
+  zoomView.setPalette(info.colors);
+  cellView.setPalette(info.colors);
+  if (info.version) $('app-version').textContent = `v${info.version}`;
+}).catch(() => { /* the About menu retries */ });
+
+const menuActions = {
+  async about() {
+    info ??= await api.info();
+    messageBox('About', info.about);
+  },
+  // a page of its own, for balance analysis (not in Delphi)
+  async dnaStats() {
+    window.open('/dna.html', '_blank');
+  },
+  async species() {
+    messageBox('Unique species', (await api.species()).text);
+  },
+  settings: () => openSettings(),
+  async logout() {
+    await api.logout();
+    location.href = '/';
+  },
+};
+
+function wireActions(root) {
+  root.querySelectorAll('[data-action]').forEach((el) => {
+    el.addEventListener('click', () => {
+      el.blur(); // closes the dropdown (it opens on :focus-within)
+      menuActions[el.dataset.action]?.().catch((e) => messageBox('Error', e.message));
+    });
+  });
+}
+
+wireActions(document);
+
+// --- admin: /admin signs in and gets the controls that change the world -------------
+
+// Toolbar buttons that send engine commands (Inspect is a toggle, wired below).
+const CONTROLS = ['start', 'pause', 'step', 'restart', 'doomsday'];
+const WANT_ADMIN = location.pathname.replace(/\/+$/, '') === '/admin';
+let isAdmin = false;
+let lastStatus = null;
+
+// A command refused because the sign-in ended (expired, new password, server restart).
+function commandFailed(e) {
+  if (e.status === 401) askPassword(true);
+  else messageBox('Error', e.message);
+}
+
+// The controls are built from templates only after the server confirmed the sign-in;
+// the server checks it again on every command.
+function buildAdmin() {
+  if (isAdmin) return;
+  isAdmin = true;
+  const controls = $('tpl-admin-controls').content.cloneNode(true);
+  controls.querySelectorAll('[data-control]').forEach((btn) => {
+    const name = btn.dataset.control;
+    btn.addEventListener('click', async () => {
+      try {
+        renderStatus(await api.control(name));
+      } catch (e) {
+        commandFailed(e);
+      }
+    });
+  });
+  $('controls').prepend(controls);
+
+  const actions = $('tpl-admin-actions').content.cloneNode(true);
+  wireActions(actions);
+  actions.querySelector('#autorestart').addEventListener('change', async (e) => {
+    try {
+      renderStatus(await api.autorestart(e.target.checked));
+    } catch (err) {
+      commandFailed(err);
+    }
+  });
+  $('actions').prepend(actions);
+  document.body.classList.add('is-admin');
+  if (lastStatus) renderStatus(lastStatus);
+}
+
+const loginDialog = $('login-dialog');
+
+function askPassword(enabled) {
+  $('login-error').textContent = '';
+  $('login-text').textContent = enabled
+    ? 'The controls of the world are for the admin. Enter the password, or just watch.'
+    : 'Signing in is turned off on this server (LIFEGENES_ADMIN_PASSWORD is not set). You can watch the world.';
+  $('login-password').disabled = !enabled;
+  $('login-submit').disabled = !enabled;
+  if (!loginDialog.open) loginDialog.showModal();
+}
+
+$('login-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const submit = $('login-submit');
+  submit.disabled = true;
+  try {
+    await api.login($('login-password').value);
+    loginDialog.close();
+    $('login-password').value = '';
+    buildAdmin();
+  } catch (err) {
+    $('login-error').textContent = err.status === 401 ? 'Wrong password.' : err.message;
+    $('login-password').select();
+  } finally {
+    submit.disabled = false;
+  }
+});
+
+async function initRole() {
+  if (!WANT_ADMIN) return;
+  try {
+    const who = await api.me();
+    if (who.admin) buildAdmin();
+    else askPassword(who.admin_enabled);
+  } catch {
+    setTimeout(initRole, 2000); // the server is not up yet
+  }
+}
+
+const INDICATORS = {
+  season: (v) => v && `Season: ${v}`,
+  flow: (v) => v && 'Substance flow',
+  no_viruses: (v) => v && 'No viruses',
+  gravity: (v) => v && 'Gravity',
+  no_predators: (v) => v && 'No predators',
+  errors: (v) => v && 'Warning! Errors!',
+};
+
+const fmt = new Intl.NumberFormat('en-US');
+
+function renderAdmin(st) {
+  const ready = st.ready;
+  for (const name of CONTROLS) {
+    const btn = document.querySelector(`[data-control="${name}"]`);
+    btn.disabled = !ready
+      || (name === 'start' && st.running)
+      || (name === 'pause' && !st.running)
+      || (name === 'step' && st.running);
+  }
+  document.querySelector('[data-control="start"]').classList.toggle('is-active', st.running);
+  document.querySelector('[data-control="pause"]').classList.toggle('is-active', ready && !st.running);
+  document.querySelector('[data-action="settings"]').disabled = !ready;
+  const auto = $('autorestart');
+  auto.disabled = false;
+  auto.checked = st.autorestart;
+}
+
+function renderStatus(st) {
+  lastStatus = st;
+  if (st.stats) renderStats(st.stats);
+  const ready = st.ready;
+  if (isAdmin) renderAdmin(st);
+
+  renderView(st.view);
+  renderInspect(ready, st.inspect);
+  renderCell(st.cell);
+  if (ready && !viewSelect.options.length) initViewModes().catch(() => {});
+
+  $('m-its').textContent = ready ? fmt.format(st.its) : '—';
+  $('m-cells').textContent = ready ? fmt.format(st.cells) : '—';
+  $('m-speed').textContent = st.running ? st.speed.toFixed(1) : '—';
+
+  // the message and the world state, in the footer
+  const message = $('message');
+  const text = st.error || st.message;
+  message.textContent = text;
+  message.title = text || '';
+  message.hidden = !text;
+  message.classList.toggle('error', Boolean(st.error));
+
+  const chips = Object.entries(INDICATORS)
+    .map(([key, label]) => [key, label(st.indicators?.[key])])
+    .filter(([, t]) => t);
+  $('indicators').replaceChildren(...chips.map(([key, t]) => {
+    const span = document.createElement('span');
+    span.className = key === 'errors' ? 'indicator warn' : 'indicator';
+    span.textContent = t;
+    return span;
+  }));
+}
+
+function setConnection(ok) {
+  $('conn-dot').className = `dot ${ok ? 'ok' : 'bad'}`;
+  $('conn-text').textContent = ok ? 'Connected' : 'Server unavailable';
+}
+
+// A page keeps running the JavaScript it was loaded with; reload when the server's
+// frontend files change (e.g. after an update), so the UI never lags behind the API.
+let frontendVersion = null;
+
+function checkFrontendVersion(version) {
+  if (!version) return;
+  frontendVersion ??= version;
+  if (version !== frontendVersion) location.reload();
+}
+
+// The server pushes the shared status and this tab's own part ("me": view, Inspect,
+// message, selected cell) separately; the page shows them merged.
+let shared = null;
+let me = null;
+
+function renderLive() {
+  if (shared) renderStatus({ ...shared, ...(me ?? {}) });
+}
+
+function onMessage(msg) {
+  if (msg.type === 'status') {
+    checkFrontendVersion(msg.frontend_version);
+    shared = msg;
+    renderLive();
+  } else if (msg.type === 'me') {
+    const changed = me && (me.cell?.x !== msg.cell?.x || me.cell?.y !== msg.cell?.y);
+    me = msg;
+    renderLive();
+    zoomView.setSelected(msg.cell);
+    if (changed) redrawStill(); // the selection mark is drawn here, over the picture
+  } else if (msg.type === 'stats') {
+    renderStats(msg.stats);
+  } else if (msg.type === 'error') {
+    messageBox('Error', msg.message);
+  }
+}
+
+// After a reconnect: if the server has forgotten this tab (it restarted), it takes back
+// the view this tab had.
+function helloState() {
+  if (!me?.view) return null;
+  return { view: me.view, inspect: me.inspect, cell: me.cell && { x: me.cell.x, y: me.cell.y } };
+}
+
+// --- Global Info: statistics pages and all graphs ---------------------------------
+
+let stats = null;
+const graphCards = GRAPHS.map((graph, index) => {
+  const card = document.createElement('div');
+  card.className = 'graph-card';
+  const head = document.createElement('div');
+  head.className = 'graph-head';
+  const title = document.createElement('span');
+  title.className = 'graph-title';
+  title.textContent = graph.title;
+  const range = document.createElement('span');
+  range.className = 'graph-range';
+  range.title = 'Minimum – maximum of the visible history';
+  head.append(title, range);
+  const canvas = document.createElement('canvas');
+  const legend = document.createElement('div');
+  legend.className = 'graph-legend';
+  const legendRanges = [];
+  legend.append(...legendItems(index).map((item) => {
+    const span = document.createElement('span');
+    const swatch = document.createElement('i');
+    swatch.style.background = item.color;
+    const itemRange = document.createElement('small');
+    legendRanges.push(itemRange);
+    span.append(swatch, item.label, itemRange);
+    return span;
+  }));
+  card.append(head, canvas, legend);
+  $('graph-grid').append(card);
+  const entry = { index, canvas, range, legendRanges };
+  new ResizeObserver(() => renderGraph(entry)).observe(canvas);
+  return entry;
+});
+
+function renderGraph(entry) {
+  const { caption, ranges } = drawGraph(entry.canvas, stats, entry.index);
+  entry.range.textContent = caption;
+  entry.legendRanges.forEach((el, i) => { el.textContent = ranges?.[i] ?? ''; });
+}
+
+function formatChange(change) {
+  if (change == null) return '';
+  const arrow = change > 0 ? '▲' : change < 0 ? '▼' : '';
+  return `${arrow} ${Math.abs(change).toFixed(2)}%`.trim();
+}
+
+function renderStats(next) {
+  stats = next;
+  $('stats-list').replaceChildren(...stats.pages.map((page) => {
+    const li = document.createElement('li');
+    const label = document.createElement('span');
+    label.className = 'stat-label';
+    label.textContent = page.label;
+    const value = document.createElement('span');
+    value.className = 'stat-value';
+    value.textContent = page.value;
+    const change = document.createElement('span');
+    change.className = 'stat-change';
+    change.textContent = formatChange(page.change);
+    change.title = 'Change since the previous sample (50 iterations ago)';
+    li.append(label, value, change);
+    return li;
+  }));
+  $('stats-empty').hidden = stats.pages.length > 0;
+  $('stats-meta').textContent = stats.pages.length ? `At iteration ${fmt.format(stats.its)}` : '';
+  graphCards.forEach(renderGraph);
+}
+
+// --- pictures: the world and the zoom window ----------------------------------------
+
+const canvas = $('world');
+const ctx = canvas.getContext('2d');
+// The zoom window: cells drawn and animated by the browser (cells2.js, the server's zoom
+// look "v2"; Delphi's frames, "v1", are left to the server tools).
+const zoomCanvas = $('zoom');
+const zoomView = new CellsView(zoomCanvas);
+// The selected cell enlarged in the Current Cell panel, drawn the same way.
+const cellView = new CellsView($('cell-view'));
+let lastCellView = null; // the view data it shows, to redraw only on a change
+// Zoom clicks are sent in the pixels of the server's zoom picture: 11 x 11 per cell.
+const ZOOM_CELL_PX = 11;
+// A zoomed cell on the page, px; the server's `scale` (2: right click) makes it larger.
+const ZOOM_CELL_CSS = 16;
+
+// A <select> backed by localStorage; returns a getter for the current numeric value.
+function storedSelect(id, key, fallback) {
+  const select = $(id);
+  let value = Number(storageGet(key) ?? fallback);
+  select.value = String(value);
+  if (select.value !== String(value)) {
+    value = fallback;
+    select.value = String(value);
+  }
+  select.addEventListener('change', () => {
+    value = Number(select.value);
+    storageSet(key, String(value));
+  });
+  return () => value;
+}
+
+const frameInterval = storedSelect('frame-interval', 'frameInterval', DEFAULT_FRAME_INTERVAL_MS);
+// The zoom animations fill the time between pictures; it starts from the interval.
+zoomView.setPeriod(frameInterval());
+$('frame-interval').addEventListener('change', () => {
+  live.send({ type: 'interval', ms: frameInterval() });
+  zoomView.setPeriod(frameInterval());
+});
+// Share of the previous picture mixed into each new one (web addition, not in Delphi).
+const motionBlur = storedSelect('motion-blur', 'motionBlur', 0.25);
+
+let still = null; // the last world picture, kept to redraw the selection mark
+
+// The world picture is shared by all clients, so the selected cell (white in Delphi's
+// VisualizeSmall) is marked here. A picture pixel covers 2 x 2 cells. The zoom is drawn
+// per client and already shows it.
+function markSelectedCell() {
+  const cell = lastStatus?.cell;
+  if (!cell) return;
+  const scale = info ? info.world.width / info.picture.width : 2;
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(Math.floor((cell.x - 1) / scale), Math.floor((cell.y - 1) / scale), 1, 1);
+}
+
+function showWorld(bitmap) {
+  // Blend only while running: a paused picture should show exactly the current world.
+  const blur = lastStatus?.running ? motionBlur() : 0;
+  ctx.globalAlpha = 1 - blur;
+  ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  ctx.globalAlpha = 1;
+  markSelectedCell();
+  still?.close();
+  still = bitmap;
+}
+
+// The last world picture again, without blending: the selection changed.
+function redrawStill() {
+  if (!still) return;
+  ctx.drawImage(still, 0, 0, canvas.width, canvas.height);
+  markSelectedCell();
+}
+
+// A picture pushed by the server; the next one of its kind comes after the ack.
+async function onPicture(header, blob) {
+  if (header.kind === 'zoom') {
+    // cell records, drawn and animated here; anything else is not for this page
+    if (header.fmt === 'cells' && me?.view?.zoom.open) zoomView.update(header, blob);
+  } else {
+    try {
+      showWorld(await createImageBitmap(blob));
+    } catch {
+      /* not decodable: wait for the next one */
+    }
+  }
+  live.send({ type: 'ack', kind: header.kind });
+}
+
+// Hidden tabs get no pictures (and the zoom stops animating).
+document.addEventListener('visibilitychange', () => {
+  live.send({ type: 'visible', on: !document.hidden });
+  if (document.hidden) {
+    zoomView.stop();
+    cellView.stop();
+  } else {
+    if (me?.view?.zoom.open) zoomView.start();
+    if (me?.cell?.cell) cellView.start();
+  }
+});
+
+// --- view: the world mode, the zoom window, clicks ---------------------------------
+
+const viewSelect = $('view-mode');
+const zoomPanel = $('zoom-panel');
+const zoomBox = $('zoom-box');
+
+function fillOptions(select, names) {
+  select.replaceChildren(...names.map((name, i) => new Option(name, String(i))));
+}
+
+async function initViewModes() {
+  const modes = await api.viewModes();
+  fillOptions(viewSelect, modes.world);
+  if (lastStatus?.view) renderView(lastStatus.view);
+}
+
+let zoomDrag = null; // { startX, startY, x0, y0, moved, button } while dragging the box
+
+function renderView(view) {
+  viewSelect.disabled = !view;
+  $('zoom-open').disabled = !view;
+  if (!view) return;
+  if (document.activeElement !== viewSelect) viewSelect.value = String(view.world.mode);
+  const z = view.zoom;
+  zoomPanel.hidden = !z.open;
+  zoomBox.hidden = !z.open;
+  $('zoom-open').hidden = z.open;
+  // the window size in cells comes from the server; styles.css sizes the panel from it
+  // (the same width at either scale: fewer, larger cells)
+  zoomPanel.style.setProperty('--zoom-w', z.w);
+  zoomPanel.style.setProperty('--zoom-h', z.h);
+  zoomPanel.style.setProperty('--zoom-cell', `${ZOOM_CELL_CSS * (z.scale || 1)}px`);
+  if (!z.open) zoomView.clear();
+  if (!zoomDrag) placeZoomBox(z.x0, z.y0);
+  $('zoom-coords').textContent = z.open ? `${z.x0 + 1}…${z.x0 + z.w}, ${z.y0 + 1}…${z.y0 + z.h}` : '';
+  if (z.open) zoomFullOpening = false;
+  else if (zoomFull && !zoomFullOpening) { // full screen from the last visit: open the zoom
+    zoomFullOpening = true;
+    sendZoom({ open: true });
+  }
+  syncZoomSize();
+}
+
+// The size of the zoom window in cells, asked from the server. Beside the world picture:
+// ZOOM_WINDOW_COLS / scale columns, as high as the picture. Full screen: as many cells of
+// the chosen size (zoomFullSize, mouse wheel) as fill the screen, larger when that would
+// be more than the server sends. The last row may be cut. Bounds: render.py ZOOM_COLS,
+// ZOOM_ROWS, ZOOM_MAX_CELLS.
+const ZOOM_WINDOW_COLS = 24;
+const ZOOM_COLS = [6, 160];
+const ZOOM_ROWS = [6, 100];
+const ZOOM_MAX_CELLS = 6000;
+const ZOOM_FULL_SIZES = [24, 32, 48, 64]; // cell sizes of the full screen zoom, CSS px
+let zoomFull = false;
+let zoomFullSize = ZOOM_FULL_SIZES.includes(Number(storageGet('zoomFullSize')))
+  ? Number(storageGet('zoomFullSize')) : 32;
+let zoomSizeTimer = null;
+
+const clampTo = (v, [lo, hi]) => Math.min(Math.max(v, lo), hi);
+
+// [cols, rows] the page wants for zoom `z`, or null while it has no size.
+function zoomTarget(z) {
+  const w = zoomCanvas.clientWidth;
+  const h = zoomCanvas.clientHeight;
+  if (!z?.open) return null;
+  let cols = ZOOM_WINDOW_COLS / (z.scale || 1);
+  // back from full screen the window is still that wide and may squeeze the world
+  // picture (and so its own height) to nothing: the columns first, the rows follow
+  if (!w || !h) return zoomFull ? null : [cols, z.h];
+  if (zoomFull) {
+    const cell = Math.max(zoomFullSize, Math.sqrt((w * h) / (ZOOM_MAX_CELLS * 0.97)));
+    cols = clampTo(Math.round(w / cell), ZOOM_COLS);
+  }
+  let rows = clampTo(Math.ceil(h / (w / cols) - 0.05), ZOOM_ROWS);
+  rows = Math.min(rows, Math.floor(ZOOM_MAX_CELLS / cols));
+  return [cols, rows];
+}
+
+// A new size keeps the middle of the window where it was: the server starts it on the
+// middle of "LifeGenes" (render.ZOOM_START), so the full screen zoom opens on the logo.
+function syncZoomSize() {
+  const z = me?.view?.zoom;
+  const t = zoomTarget(z);
+  if (!t) return;
+  clearTimeout(zoomSizeTimer);
+  if (t[0] === z.w && t[1] === z.h) return;
+  zoomSizeTimer = setTimeout(() => sendZoom({
+    cols: t[0], rows: t[1],
+    x0: z.x0 + Math.floor(z.w / 2) - Math.floor(t[0] / 2),
+    y0: z.y0 + Math.floor(z.h / 2) - Math.floor(t[1] / 2),
+  }), 120);
+}
+new ResizeObserver(() => {
+  zoomView.resize();
+  syncZoomSize();
+}).observe(zoomCanvas);
+
+// Full screen zoom: the page shows only the zoom between the top bar and the footer
+// (styles.css body.zoom-full). The page starts in it, on the logo, as Delphi started
+// zoomed in. Fullscreen toggle in the top bar, the button in the zoom window, F; Esc
+// leaves it. Not in Delphi.
+let zoomFullOpening = false; // asked the server to open the zoom for it
+function setZoomFull(on) {
+  zoomFull = on;
+  document.body.classList.toggle('zoom-full', on);
+  for (const btn of [$('zoom-full'), $('fullscreen-toggle')]) {
+    btn.querySelector('use').setAttribute('href', on ? '#i-shrink' : '#i-expand');
+    btn.title = on ? 'Leave full screen (Esc)' : 'Full screen zoom (F)';
+  }
+  $('fullscreen-toggle').setAttribute('aria-pressed', String(on));
+  zoomCanvas.title = on
+    ? 'Click a cell to inspect it · Drag: move · Wheel: cell size · Right click: centre here'
+    : 'Click a cell to inspect it · Drag: move · Right click: cells 2× larger / back';
+  if (on && me?.view && !me.view.zoom.open) sendZoom({ open: true });
+  syncZoomSize();
+}
+$('zoom-full').addEventListener('click', () => setZoomFull(!zoomFull));
+$('fullscreen-toggle').addEventListener('click', () => setZoomFull(!zoomFull));
+setZoomFull(true);
+
+document.addEventListener('keydown', (e) => {
+  if (e.altKey || e.ctrlKey || e.metaKey || e.target.closest?.('input, select, textarea, dialog[open]')) return;
+  if (document.querySelector('dialog[open]')) return;
+  if (e.key === 'f' || e.key === 'F' || e.key === 'а' || e.key === 'А') setZoomFull(!zoomFull);
+  else if (e.key === 'Escape' && zoomFull) setZoomFull(false);
+  else return;
+  e.preventDefault();
+});
+
+// Full screen: the wheel picks the cell size, keeping the cell under the pointer in place.
+let lastWheel = 0;
+zoomCanvas.addEventListener('wheel', (e) => {
+  if (!zoomFull) return;
+  e.preventDefault();
+  const z = me?.view?.zoom;
+  const now = performance.now();
+  if (!z || !lastStatus?.ready || now - lastWheel < 180 || !e.deltaY) return;
+  lastWheel = now;
+  const k = ZOOM_FULL_SIZES.indexOf(zoomFullSize);
+  const next = ZOOM_FULL_SIZES[clampTo(k + (e.deltaY < 0 ? 1 : -1), [0, ZOOM_FULL_SIZES.length - 1])];
+  if (next === zoomFullSize) return;
+  const [i, j] = zoomCellAt(e, z);
+  zoomFullSize = next;
+  storageSet('zoomFullSize', String(next));
+  const t = zoomTarget(z);
+  if (!t) return;
+  const rect = zoomCanvas.getBoundingClientRect();
+  const cell = rect.width / t[0];
+  const ni = Math.floor((e.clientX - rect.left) / cell);
+  const nj = Math.floor((e.clientY - rect.top) / cell);
+  clearTimeout(zoomSizeTimer);
+  sendZoom({ cols: t[0], rows: t[1], x0: z.x0 + i - ni, y0: z.y0 + j - nj });
+}, { passive: false });
+
+// Drag the zoom window's cells to move it (sent at most every 100 ms); a click without
+// dragging selects the cell.
+let zoomPan = null; // { x, y, x0, y0, moved, to } while the button is down
+let zoomPanned = false; // the click that ends a drag is not a cell click
+let zoomPanTimer = null;
+zoomCanvas.addEventListener('pointerdown', (e) => {
+  const z = me?.view?.zoom;
+  if (e.button !== 0 || !z || !lastStatus?.ready) return;
+  zoomPan = { x: e.clientX, y: e.clientY, x0: z.x0, y0: z.y0, moved: false, id: e.pointerId };
+});
+zoomCanvas.addEventListener('pointermove', (e) => {
+  const z = me?.view?.zoom;
+  if (!zoomPan || !z) return;
+  const mx = e.clientX - zoomPan.x;
+  const my = e.clientY - zoomPan.y;
+  if (!zoomPan.moved) {
+    if (Math.abs(mx) + Math.abs(my) < 6) return;
+    zoomPan.moved = true;
+    zoomCanvas.setPointerCapture(zoomPan.id);
+    zoomCanvas.classList.add('panning');
+  }
+  const cell = zoomCanvas.getBoundingClientRect().width / z.w;
+  zoomPan.to = { x0: zoomPan.x0 - Math.round(mx / cell), y0: zoomPan.y0 - Math.round(my / cell) };
+  zoomPanTimer ??= setTimeout(() => {
+    zoomPanTimer = null;
+    if (zoomPan?.to) sendZoom(zoomPan.to);
+  }, 100);
+});
+function endZoomPan() {
+  const pan = zoomPan;
+  zoomPan = null;
+  zoomCanvas.classList.remove('panning');
+  if (pan?.moved) {
+    zoomPanned = true;
+    if (pan.to) sendZoom(pan.to);
+  }
+}
+zoomCanvas.addEventListener('pointerup', endZoomPan);
+zoomCanvas.addEventListener('pointercancel', endZoomPan);
+
+// The zoom window as a frame over the world picture (in % of the world, so it follows
+// the canvas size).
+function placeZoomBox(x0, y0) {
+  const z = me?.view?.zoom;
+  const w = info?.world.width ?? 1458;
+  const h = info?.world.height ?? 844;
+  if (!z) return;
+  Object.assign(zoomBox.style, {
+    left: `${(100 * x0) / w}%`,
+    top: `${(100 * y0) / h}%`,
+    width: `${(100 * z.w) / w}%`,
+    height: `${(100 * z.h) / h}%`,
+  });
+}
+
+function sendZoom(fields) {
+  live.send({ type: 'zoom', ...fields });
+}
+
+// Pixel of the world picture under a pointer event.
+function picturePoint(e) {
+  const rect = canvas.getBoundingClientRect();
+  const clamp = (v, max) => Math.min(Math.max(Math.floor(v), 0), max - 1);
+  return {
+    x: clamp(((e.clientX - rect.left) * canvas.width) / rect.width, canvas.width),
+    y: clamp(((e.clientY - rect.top) * canvas.height) / rect.height, canvas.height),
+  };
+}
+
+// Delphi: Image1MouseUp. Left button: next view mode; right button: the zoom window
+// moves there. With Inspect on, either button selects the cell.
+function worldClick(e) {
+  if ((e.button !== 0 && e.button !== 2) || !lastStatus?.ready) return;
+  live.send({ type: 'click', ...picturePoint(e), button: e.button === 2 ? 'right' : 'left' });
+}
+
+viewSelect.addEventListener('change', () => {
+  live.send({ type: 'view', view_type: 'world', subtype: Number(viewSelect.value) });
+  viewSelect.blur();
+});
+$('zoom-close').addEventListener('click', () => {
+  if (zoomFull) setZoomFull(false);
+  sendZoom({ open: false });
+});
+$('zoom-open').addEventListener('click', () => sendZoom({ open: true }));
+
+canvas.addEventListener('mouseup', worldClick);
+canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+
+// Drag the frame to move the zoom window (sent at most every 100 ms while dragging).
+// A click on it without dragging counts as a click on the world.
+let zoomSendTimer = null;
+zoomBox.addEventListener('pointerdown', (e) => {
+  const z = me?.view?.zoom;
+  if (!z || e.button !== 0) return;
+  zoomBox.setPointerCapture(e.pointerId);
+  zoomDrag = { startX: e.clientX, startY: e.clientY, x0: z.x0, y0: z.y0, moved: false };
+  e.preventDefault();
+});
+zoomBox.addEventListener('pointermove', (e) => {
+  if (!zoomDrag) return;
+  const rect = canvas.getBoundingClientRect();
+  const w = info?.world.width ?? 1458;
+  const h = info?.world.height ?? 844;
+  const z = me.view.zoom;
+  const dx = Math.round(((e.clientX - zoomDrag.startX) * w) / rect.width);
+  const dy = Math.round(((e.clientY - zoomDrag.startY) * h) / rect.height);
+  if (!zoomDrag.moved && Math.abs(dx) + Math.abs(dy) < 2) return;
+  zoomDrag.moved = true;
+  zoomDrag.to = {
+    x0: Math.min(Math.max(zoomDrag.x0 + dx, 0), w - z.w),
+    y0: Math.min(Math.max(zoomDrag.y0 + dy, 0), h - z.h),
+  };
+  placeZoomBox(zoomDrag.to.x0, zoomDrag.to.y0);
+  zoomSendTimer ??= setTimeout(() => {
+    zoomSendTimer = null;
+    if (zoomDrag?.to) sendZoom(zoomDrag.to);
+  }, 100);
+});
+zoomBox.addEventListener('pointerup', (e) => {
+  const drag = zoomDrag;
+  zoomDrag = null;
+  if (!drag) return;
+  if (drag.moved) sendZoom(drag.to);
+  else worldClick(e);
+});
+zoomBox.addEventListener('pointercancel', () => { zoomDrag = null; });
+zoomBox.addEventListener('mouseup', (e) => { if (e.button === 2) worldClick(e); });
+zoomBox.addEventListener('contextmenu', (e) => e.preventDefault());
+
+// Arrow keys move the zoom window: one cell, or 8 with Shift.
+document.addEventListener('keydown', (e) => {
+  const z = me?.view?.zoom;
+  const d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+  if (!d || !z?.open || e.altKey || e.ctrlKey || e.metaKey) return;
+  if (e.target.closest?.('input, select, textarea, dialog[open]')) return;
+  const step = e.shiftKey ? 8 : 1;
+  sendZoom({ x0: z.x0 + d[0] * step, y0: z.y0 + d[1] * step });
+  e.preventDefault();
+});
+
+// Window cell (0-based column, row) under a pointer event in the zoom window.
+function zoomCellAt(e, z) {
+  const rect = zoomCanvas.getBoundingClientRect();
+  const cell = rect.width / z.w; // square cells; the last row may be cut
+  const to = (v, cells) => Math.min(Math.max(Math.floor(v / cell), 0), cells - 1);
+  return [to(e.clientX - rect.left, z.w), to(e.clientY - rect.top, z.h)];
+}
+
+// A click in the zoom window selects the cell there (Delphi: DoMouseAction when zoomed).
+zoomCanvas.addEventListener('click', (e) => {
+  const z = me?.view?.zoom;
+  if (zoomPanned) {
+    zoomPanned = false;
+    return;
+  }
+  if (!lastStatus?.ready || !z) return;
+  const [i, j] = zoomCellAt(e, z);
+  live.send({ type: 'zoom_click', x: i * ZOOM_CELL_PX + 5, y: j * ZOOM_CELL_PX + 5 });
+});
+
+// Right click in the zoom window: cells twice as large, or back to the usual size,
+// centred on the cell under the pointer (not in Delphi). The window keeps its size on the
+// page; the server works out the new number of columns and rows the same way.
+zoomCanvas.addEventListener('contextmenu', (e) => {
+  e.preventDefault();
+  const z = me?.view?.zoom;
+  if (!lastStatus?.ready || !z) return;
+  const [i, j] = zoomCellAt(e, z);
+  if (zoomFull) { // full screen: the wheel sizes the cells; right click centres here
+    sendZoom({ x0: z.x0 + i - Math.floor(z.w / 2), y0: z.y0 + j - Math.floor(z.h / 2) });
+    return;
+  }
+  const scale = z.scale === 2 ? 1 : 2;
+  const cols = Math.floor((z.w * (z.scale || 1)) / scale);
+  const rows = Math.floor((z.h * (z.scale || 1)) / scale);
+  sendZoom({ scale, x0: z.x0 + i - Math.floor(cols / 2), y0: z.y0 + j - Math.floor(rows / 2) });
+});
+
+initViewModes().catch(() => { /* retried below once the server is up */ });
+
+// --- Current Cell: Inspect button, side panel, details window ------------------------
+
+const inspectBtn = document.querySelector('[data-control="cellinfo"]');
+const worldHint = $('world-hint');
+
+function renderInspect(ready, on) {
+  inspectBtn.disabled = !ready;
+  inspectBtn.setAttribute('aria-pressed', String(Boolean(on)));
+  canvas.classList.toggle('inspecting', Boolean(on));
+  worldHint.textContent = on
+    ? 'Click a cell to inspect it'
+    : 'Left click: next view · Right click: zoom here · Arrow keys move the zoom';
+}
+
+// Delphi: MCoPShadowButton7 (a toggle button)
+inspectBtn.addEventListener('click', () => {
+  live.send({ type: 'inspect', on: inspectBtn.getAttribute('aria-pressed') !== 'true' });
+});
+
+// 24 gene chips, created once and updated in place (keeps hover and selection).
+let selectedGene = null;
+let lastGenes = [];
+const geneChips = Array.from({ length: 24 }, (_, i) => {
+  const chip = document.createElement('button');
+  chip.type = 'button';
+  chip.className = 'dna-gene';
+  const num = document.createElement('small');
+  num.textContent = String(i + 1);
+  chip.append(num, document.createElement('b'));
+  chip.addEventListener('click', () => {
+    selectedGene = selectedGene === i ? null : i;
+    renderGeneDetail(selectedGene);
+  });
+  chip.addEventListener('mouseenter', () => renderGeneDetail(i));
+  chip.addEventListener('mouseleave', () => renderGeneDetail(selectedGene));
+  $('dna-grid').append(chip);
+  return chip;
+});
+
+function renderGeneDetail(index) {
+  const box = $('dna-detail');
+  const gene = index == null ? null : lastGenes[index];
+  if (!gene) {
+    box.innerHTML = '<p class="empty">Point at a gene to see what it does.</p>';
+    return;
+  }
+  const title = document.createElement('b');
+  title.textContent = `${gene.n}. ${gene.name} = ${gene.value}`;
+  box.replaceChildren(title, gene.text || '—');
+}
+
+function setBar(id, { value, max }) {
+  const pct = max > 0 ? Math.min(Math.max(value / max, 0), 1) * 100 : 0;
+  $(id).style.width = `${pct}%`;
+  $(`${id}-text`).textContent = `${value} / ${max}`;
+}
+
+function renderCell(info) {
+  $('cell-empty').hidden = Boolean(info);
+  $('cell-info').hidden = !info;
+  $('cell-actions').hidden = !info;
+  $('cell-coords').textContent = info ? `(${info.x}, ${info.y})` : '';
+  if (!info) return;
+  const { env, cell } = info;
+  $('env-co').textContent = env.co;
+  $('env-o').textContent = env.o;
+  $('env-biod').textContent = env.biod;
+  $('env-light').textContent = env.light;
+  $('env-temp').textContent = env.temp;
+  $('env-light-box').style.background = env.light_color;
+  $('env-temp-box').style.background = env.temp_color;
+  $('cell-free').hidden = Boolean(cell);
+  $('cell-live').hidden = !cell;
+  $('cell-details').disabled = !cell;
+  if (!cell) {
+    cellView.clear();
+    lastCellView = null;
+    return;
+  }
+  if (cell.view.cells !== lastCellView?.cells || cell.view.header.x0 !== lastCellView?.header.x0
+      || cell.view.header.y0 !== lastCellView?.header.y0) {
+    lastCellView = cell.view;
+    const bytes = Uint8Array.from(atob(cell.view.cells), (ch) => ch.charCodeAt(0));
+    cellView.update(cell.view.header, bytes);
+    if (document.hidden) cellView.stop();
+  }
+  $('cell-age').textContent = cell.age;
+  $('cell-mass').textContent = cell.mass;
+  $('cell-energy').textContent = cell.energy;
+  $('cell-evo').textContent = cell.evo;
+  setBar('bar-adult', cell.adulthood);
+  setBar('bar-health', cell.health);
+  lastGenes = cell.dna;
+  cell.dna.forEach((gene, i) => {
+    const chip = geneChips[i];
+    chip.className = `dna-gene dna-${gene.group}${gene.dim ? ' dim' : ''}${selectedGene === i ? ' is-selected' : ''}`;
+    chip.lastChild.textContent = gene.value;
+    chip.title = gene.text ? `${gene.name}: ${gene.text}` : gene.name;
+  });
+  if (!geneChips.some((chip) => chip.matches(':hover'))) renderGeneDetail(selectedGene);
+}
+
+$('cell-close').addEventListener('click', () => live.send({ type: 'deselect' }));
+
+// Details window (Delphi: CellInfoForm). A snapshot, like the Delphi window; Refresh reloads.
+const cellDialog = $('cell-dialog');
+let cellTab = 0;
+let cellTabs = null; // { buttons, panels } of the shown details
+
+// All tabs are built at once and stacked (.tab-stack), so the window keeps one size.
+function renderCellDialog(details) {
+  $('cell-dialog-title').textContent = `${details.title} (${details.x}, ${details.y})`;
+  cellTab = Math.min(cellTab, details.tabs.length - 1);
+  const buttons = details.tabs.map((tab, i) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.setAttribute('role', 'tab');
+    btn.textContent = tab.title;
+    btn.addEventListener('click', () => selectCellTab(i));
+    return btn;
+  });
+  const panels = details.tabs.map((tab) => {
+    const panel = document.createElement('div');
+    panel.setAttribute('role', 'tabpanel');
+    panel.append(...tab.groups.map(cellGroup));
+    return panel;
+  });
+  const stack = document.createElement('div');
+  stack.className = 'tab-stack';
+  stack.append(...panels);
+  $('cell-tabs').replaceChildren(...buttons);
+  $('cell-dialog-body').replaceChildren(stack);
+  cellTabs = { buttons, panels };
+  selectCellTab(cellTab);
+}
+
+function selectCellTab(index) {
+  cellTab = index;
+  cellTabs.buttons.forEach((btn, i) => btn.setAttribute('aria-selected', String(i === index)));
+  cellTabs.panels.forEach((panel, i) => panel.classList.toggle('tab-off', i !== index));
+  $('cell-dialog-body').scrollTop = 0;
+}
+
+function cellGroup(group) {
+  const section = document.createElement('section');
+  section.className = 'cell-group';
+  const h = document.createElement('h4');
+  h.textContent = group.title;
+  const dl = document.createElement('dl');
+  dl.className = 'cell-fields';
+  for (const f of group.fields) {
+    const dt = document.createElement('dt');
+    dt.textContent = f.label;
+    const dd = document.createElement('dd');
+    dd.textContent = f.value || '—';
+    if (f.dim) dd.className = 'dim';
+    dl.append(dt, dd);
+  }
+  section.append(h, dl);
+  if (group.flags) {
+    const flags = document.createElement('div');
+    flags.className = 'cell-flags';
+    flags.append(...group.flags.map((fl) => {
+      const span = document.createElement('span');
+      span.className = fl.on ? 'on' : '';
+      span.textContent = `${fl.on ? '✓' : '✕'} ${fl.label}`;
+      return span;
+    }));
+    section.append(flags);
+  }
+  return section;
+}
+
+async function openCellDialog() {
+  try {
+    renderCellDialog(await api.cellDetails());
+    if (!cellDialog.open) cellDialog.showModal();
+  } catch (e) {
+    messageBox('Current Cell Info', 'The selected point has no living cell right now.');
+  }
+}
+
+$('cell-details').addEventListener('click', openCellDialog);
+$('cell-dialog-refresh').addEventListener('click', openCellDialog);
+$('cell-dialog-close').addEventListener('click', () => cellDialog.close());
+
+// --- Settings window (Delphi: ParamsForm, "World settings") -------------------------
+// Built once from the server's layout. Apply sends every field as shown, like Delphi's
+// CollectData, so what the window shows is what the world gets.
+
+const settingsDialog = $('settings-dialog');
+let settingsForm = null; // { tabButtons, panels, controls: Map key -> control }
+let settingsTab = 0;
+
+function buildControl(field) {
+  const id = `set-${field.key}`;
+  if (field.type === 'check') {
+    // `invert`: the box means the opposite of the value ("Disable all diffusion")
+    const row = document.createElement('label');
+    row.className = 'settings-check';
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.id = id;
+    row.append(input, field.label);
+    const inv = Boolean(field.invert);
+    return { field, row, input, get: () => input.checked !== inv, set: (v) => { input.checked = v !== inv; } };
+  }
+  const row = document.createElement('div');
+  row.className = 'settings-row';
+  const label = document.createElement('label');
+  label.htmlFor = id;
+  label.textContent = field.label;
+  row.append(label);
+  if (field.type === 'choice') {
+    const input = document.createElement('select');
+    input.id = id;
+    input.append(...field.options.map((o) => new Option(o.label, String(o.value))));
+    row.append(input);
+    return { field, row, input, get: () => Number(input.value), set: (v) => { input.value = String(v); } };
+  }
+  // A slider; `values` maps its positions to values (Diffusion ratio: 0.001, 0.01 ... 0.05)
+  const input = document.createElement('input');
+  input.type = 'range';
+  input.id = id;
+  Object.assign(input, { min: field.min, max: field.max, step: field.step });
+  const output = document.createElement('output');
+  output.htmlFor = id;
+  const get = () => (field.values ? field.values[Number(input.value)] : Number(input.value));
+  input.addEventListener('input', () => { output.textContent = String(get()); });
+  row.append(input, output);
+  const set = (v) => {
+    input.value = String(field.values ? field.values.indexOf(v) : v);
+    output.textContent = String(v);
+  };
+  return { field, row, input, get, set };
+}
+
+function buildSettings(tabs) {
+  const controls = new Map();
+  const tabButtons = tabs.map((tab, i) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.setAttribute('role', 'tab');
+    btn.textContent = tab.title;
+    btn.addEventListener('click', () => selectSettingsTab(i));
+    return btn;
+  });
+  const panels = tabs.map((tab) => {
+    const panel = document.createElement('div');
+    panel.setAttribute('role', 'tabpanel');
+    for (const group of tab.groups) {
+      const section = document.createElement('section');
+      section.className = 'settings-group';
+      if (group.title) {
+        const h = document.createElement('h4');
+        h.textContent = group.title;
+        section.append(h);
+      }
+      const box = document.createElement('div');
+      box.className = group.fields.every((f) => f.type === 'check') ? 'settings-checks' : 'settings-rows';
+      for (const field of group.fields) {
+        const control = buildControl(field);
+        controls.set(field.key, control);
+        box.append(control.row);
+      }
+      section.append(box);
+      panel.append(section);
+    }
+    return panel;
+  });
+  const stack = document.createElement('div');
+  stack.className = 'tab-stack'; // one size for all tabs
+  stack.append(...panels);
+  $('settings-tabs').replaceChildren(...tabButtons);
+  $('settings-body').replaceChildren(stack);
+  return { tabButtons, panels, controls };
+}
+
+function selectSettingsTab(index) {
+  settingsTab = index;
+  settingsForm.tabButtons.forEach((btn, i) => btn.setAttribute('aria-selected', String(i === index)));
+  settingsForm.panels.forEach((panel, i) => panel.classList.toggle('tab-off', i !== index));
+  $('settings-body').scrollTop = 0;
+}
+
+// Fields enabled (or, with `hide`, shown) only while another field has given values.
+function updateSettingsState() {
+  const { controls } = settingsForm;
+  for (const c of controls.values()) {
+    const when = c.field.when;
+    const on = !when || when.values.includes(controls.get(when.key).get());
+    c.input.disabled = !on || Boolean(c.field.readonly);
+    c.row.classList.toggle('is-disabled', c.input.disabled);
+    if (c.field.hide) c.row.hidden = !on;
+  }
+}
+
+function setSettingsValues(values) {
+  for (const [key, control] of settingsForm.controls) {
+    if (key in values) control.set(values[key]);
+  }
+  updateSettingsState();
+}
+
+function collectSettings() {
+  const values = {};
+  for (const [key, control] of settingsForm.controls) {
+    if (!control.field.readonly) values[key] = control.get();
+  }
+  return values;
+}
+
+async function openSettings() {
+  const data = await api.settings();
+  settingsForm ??= buildSettings(data.tabs);
+  setSettingsValues(data.values);
+  selectSettingsTab(settingsTab);
+  $('settings-note').textContent = '';
+  if (!settingsDialog.open) settingsDialog.showModal();
+}
+
+async function saveSettings(restart) {
+  try {
+    const st = await api.saveSettings(collectSettings(), restart);
+    setSettingsValues(st.settings);
+    renderStatus(st);
+    $('settings-note').textContent = st.message;
+  } catch (e) {
+    if (e.status === 401) {
+      settingsDialog.close();
+      askPassword(true);
+    } else {
+      messageBox('World settings', e.message);
+    }
+  }
+}
+
+$('settings-body').addEventListener('input', () => {
+  updateSettingsState();
+  $('settings-note').textContent = '';
+});
+$('settings-apply').addEventListener('click', () => saveSettings(false));
+$('settings-restart').addEventListener('click', () => saveSettings(true));
+$('settings-close').addEventListener('click', () => settingsDialog.close());
+
+const live = connectLive({
+  hello: helloState,
+  onOpen() {
+    setConnection(true);
+    live.send({ type: 'interval', ms: frameInterval() });
+    live.send({ type: 'visible', on: !document.hidden });
+    live.send({ type: 'zoom', vis: 'v2' }); // a view restored from an older page may say v1
+  },
+  onClose() {
+    setConnection(false);
+  },
+  onMessage,
+  onPicture,
+});
+
+initRole();

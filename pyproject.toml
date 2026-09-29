@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lifegenes"
+dynamic = ["version"]   # backend/lifegenes/VERSION; its history is in Changelog.md
+description = "LifeGenes artificial-life simulator (web; descended from the Delphi LifeUltraLite)"
+requires-python = ">=3.11"
+dependencies = [
+    "numpy>=2.0",
+    "numba>=0.60",
+    "fastapi>=0.110",
+    "uvicorn[standard]>=0.29",
+    "pillow>=10",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "httpx>=0.27"]
+
+[tool.setuptools.packages.find]
+where = ["backend"]
+
+[tool.setuptools.dynamic]
+version = {file = "backend/lifegenes/VERSION"}
+
+[tool.setuptools.package-data]
+lifegenes = ["VERSION"]
+
+[tool.pytest.ini_options]
+testpaths = ["backend/tests"]

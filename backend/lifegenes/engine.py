@@ -1,0 +1,638 @@
+"""Background simulation loop with the controls of the Delphi main form.
+
+Delphi: Unit1.pas, TForm1.WorkFlow and the toolbar handlers (MCoPShadowButton1..4, 11,
+Autorestart1Click, Image1MouseUp), and the Settings window buttons (ParamsForm.pas). Commands are queued and applied between iterations,
+where Delphi calls Application.ProcessMessages. The jitted simulation releases the GIL, so
+the HTTP server stays responsive while the world runs.
+
+The world is shared; the view is per client (`Client`, keyed by the id the browser sends):
+view mode, zoom window, Inspect and the selected cell. The world view pictures are drawn
+for all clients at once by `frames.WorldFrames`.
+"""
+import logging
+import threading
+import time
+from collections import deque
+
+from .constants import EnvX, EnvY
+from . import dnastats
+from .cellinfo import cell_at, cell_info_form, show_bio_info, zoom_cell_at
+from .environment import ReCalcDNAConsts, ReCalcEnv
+from .frames import ENCODERS, WorldFrames
+from .render import View, warm_up_render
+from .zoom2 import CELL_DTYPE
+from .settings import apply_settings, read_settings, validate
+from .simulation import Simulation
+from .stats import F_EVO_MAX
+
+log = logging.getLogger(__name__)
+
+COMMANDS = ("start", "pause", "step", "restart", "doomsday")
+
+# Season icon index as in Delphi's ImageList2 (reconstructed from ReCalcEnv).
+SEASON_NAMES = {0: "winter", 1: "spring", 2: "summer", 3: "autumn"}
+
+# The world view is drawn after every iteration only while someone watches: a frame was
+# requested within this many seconds. Otherwise its trails would cost CPU for nobody.
+WATCH_TIMEOUT_S = 5.0
+
+# How long a frame request waits for pictures that were out of date (nobody watched).
+STALE_WAIT_S = 2.0
+
+# A client that has not been heard of for this long is forgotten.
+CLIENT_TTL_S = 3600.0
+
+
+def hint_message(its, message):
+    """Label7 hints for new users. Delphi: Unit1.pas, TForm1.WorkFlow."""
+    if 50 < its < 250:
+        message = "Right click on image - zoom"
+    if 150 < its < 450:
+        message = "Left click - change visualization"
+    if its % 1000 == 0:
+        message = ""
+    return message
+
+
+class Client:
+    """One viewer: its View, plus what the engine keeps for it."""
+
+    def __init__(self):
+        self.view = View()
+        self.lock = threading.Lock()     # one zoom render at a time
+        self.zoom_cache = None           # (key, bytes, meta)
+        self.message = ""                # Label7 caption of this client's own clicks
+        self.message_at = 0.0
+        self.seen = time.monotonic()
+        self.watching = False            # has a live connection and shows the page
+        self.fresh = True                # created, and not yet restored or connected
+        self.connections = 0             # open WebSockets (hub.Session): at most one
+
+    def say(self, text):
+        self.message = text
+        self.message_at = time.monotonic()
+
+
+class Engine:
+    def __init__(self, seed=None):
+        self.seed = seed
+        self.sim = None
+        self.ready = False
+        self.error = None
+        self.running = False
+        self.autorestart = True       # Biology > Auto restart is checked by default
+        self._message = ""
+        self._message_at = 0.0
+        self.message = "Loading simulation…"
+        self.speed = 0.0              # iterations per second
+        self._w_reset = False
+        self._season = None           # Delphi SeasVis
+        self._lock = threading.Lock()         # guards self.sim
+        self._cond = threading.Condition()    # guards the command queue
+        self._commands = deque()
+        self._stop = False
+        self._thread = threading.Thread(target=self._run, name="lifegenes-engine", daemon=True)
+        self._speed_its = 0
+        self._speed_t = time.monotonic()
+        self._listeners = []
+        self.frames = WorldFrames(self._refresh_frames, on_drawn=self._emit)
+        self._frames_stale = True             # the world changed since the last snapshot
+        self._world_serial = 0                # bumps whenever the world changes
+        self._dna_stats = None                # (world serial, food, stage), statistics
+        self._last_frame_request = 0.0
+        self._clients = {}
+        self._clients_lock = threading.Lock()
+
+    # --- lifecycle -------------------------------------------------------------------
+
+    def start(self):
+        self.frames.start()
+        self._thread.start()
+
+    def shutdown(self, timeout=5):
+        with self._cond:
+            self._stop = True
+            self._cond.notify()
+        self._thread.join(timeout)
+        self.frames.stop(timeout)
+
+    def wait_ready(self, timeout=None):
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while not self.ready and self.error is None:
+            if deadline is not None and time.monotonic() > deadline:
+                return False
+            time.sleep(0.05)
+        return self.ready
+
+    # --- change notifications ---------------------------------------------------------
+
+    def add_listener(self, fn):
+        """Call `fn()` (from the engine or render thread, no locks held) after the world
+        or its pictures change."""
+        self._listeners.append(fn)
+
+    def _emit(self):
+        for fn in list(self._listeners):
+            try:
+                fn()
+            except Exception:
+                log.exception("listener failed")
+
+    # --- messages and clients --------------------------------------------------------
+
+    @property
+    def message(self):
+        """Label7: the world's message (Run, Pause, hints...)."""
+        return self._message
+
+    @message.setter
+    def message(self, text):
+        if text != self._message:
+            self._message = text
+            self._message_at = time.monotonic()
+
+    def client(self, cid):
+        """The client with id `cid`, created on first use. Forgets idle clients."""
+        now = time.monotonic()
+        with self._clients_lock:
+            c = self._clients.get(cid)
+            if c is None:
+                for old in [k for k, v in self._clients.items()
+                            if now - v.seen > CLIENT_TTL_S and not v.connections]:
+                    del self._clients[old]
+                c = self._clients[cid] = Client()
+            c.seen = now
+            return c
+
+    # --- API -------------------------------------------------------------------------
+
+    def command(self, name, timeout=10):
+        """Queue a command and wait until the loop has applied it (so the caller's next
+        status/frame already reflects it). Returns False on timeout."""
+        if name not in COMMANDS:
+            raise ValueError(f"unknown command: {name}")
+        return self._submit(name, None, timeout)
+
+    def _submit(self, name, arg, timeout):
+        done = threading.Event()
+        with self._cond:
+            self._commands.append((name, arg, done))
+            self._cond.notify()
+        return done.wait(timeout)
+
+    def settings(self):
+        """Values of the Settings window fields (Delphi: TForm3.FormShow)."""
+        with self._lock:
+            return read_settings(self.sim.world.envp)
+
+    def apply_settings(self, changes, restart=False, timeout=10, cid=None):
+        """Settings window buttons: "Apply settings" (BitBtn2) or, with `restart`, "Restart
+        world" (BitBtn1). `changes` holds the changed fields; raises ValueError if invalid."""
+        changes = validate(changes)
+        self._submit("settings", (changes, restart), timeout)
+        return self.status(cid)
+
+    def set_autorestart(self, on):
+        self.autorestart = bool(on)
+
+    def message_for(self, c):
+        """Label7 as client `c` sees it: its own click caption or the world's message,
+        whichever is newer."""
+        return c.message if c.message_at > self._message_at else self.message
+
+    @property
+    def world_serial(self):
+        """Bumps whenever the world changes."""
+        return self._world_serial
+
+    def _base_status(self):
+        return {"ready": self.ready, "error": self.error, "running": self.running,
+                "autorestart": self.autorestart, "speed": round(self.speed, 1),
+                "its": 0, "cells": 0, "indicators": {}}
+
+    def _fill_world(self, st):
+        """The shared part of the status that needs the world. Caller holds the lock."""
+        w = self.sim.world
+        P = w.envp[0]
+        st["its"] = int(w.Its)
+        st["cells"] = int(self.sim.CurBio)
+        st["indicators"] = {
+            "season": SEASON_NAMES.get(self._season) if P["isSeason"] else None,
+            "flow": bool(P["Flow"]),
+            "no_viruses": not bool(P["isViruses"]),
+            "gravity": bool(P["Gravity"] > 0),
+            "no_predators": not bool(P["DNAFoodTypeOn"][3]),
+            "errors": bool(self.sim.errors_warning),
+        }
+        st["stats_version"] = self.sim.stats.version
+
+    def _cell(self, c):
+        """The Current Cell panel of client `c`, None without a selection. Caller holds
+        the lock."""
+        v = c.view
+        return show_bio_info(self.sim.world, v.cell_x, v.cell_y) if v.cell_on else None
+
+    def status(self, cid=None, stats_version=None):
+        """Engine state, and the view and selected cell of client `cid`. The `stats` block
+        (Global Info pages and graph history) is added only when the client's
+        `stats_version` is outdated, to keep frequent polls small."""
+        c = self.client(cid)
+        st = self._base_status()
+        st["message"] = self.message_for(c)
+        st["inspect"] = c.view.inspect
+        if not self.ready:
+            return st
+        with self._lock:
+            self._fill_world(st)
+            st["view"] = c.view.state()
+            st["cell"] = self._cell(c)
+            if stats_version != self.sim.stats.version:
+                st["stats"] = self.sim.stats.to_json()
+        return st
+
+    def tick(self, stats_version, cids, want_stats=True):
+        """What the WebSocket hub pushes, taken under one lock: the shared status, the
+        stats if wanted and newer than `stats_version` (else None), and {cid: selected
+        cell}."""
+        st = self._base_status()
+        if not self.ready:
+            return st, None, {}
+        with self._lock:
+            self._fill_world(st)
+            stats = None
+            if want_stats and stats_version != self.sim.stats.version:
+                stats = self.sim.stats.to_json()
+            cells = {cid: self._cell(self.client(cid)) for cid in cids}
+        return st, stats, cells
+
+    def frame(self, cid=None, fmt="webp", kind="world", mode=None):
+        """(bytes, format, frame count, its) of client `cid`'s world picture (or world
+        view `mode`) or zoom series (see frame_packet), None if there is none. A request
+        for the world picture marks it as watched for WATCH_TIMEOUT_S."""
+        if kind == "world":
+            self._last_frame_request = time.monotonic()
+        packet = self.frame_packet(cid, kind, fmt, mode)
+        if packet is None:
+            return None
+        _, meta, data = packet
+        return data, meta["fmt"], meta["count"], meta["its"]
+
+    def frame_key(self, cid, kind="world"):
+        """Changes whenever client `cid`'s picture of `kind` does; None for a closed zoom."""
+        v = self.client(cid).view
+        if kind == "world":
+            return ("world", v.world_mode, self.frames.version)
+        if not v.zoom_on:
+            return None
+        return ("zoom", self._world_serial, v.zoom_serial)
+
+    def frame_packet(self, cid, kind="world", fmt="webp", mode=None):
+        """(key, meta, bytes) of client `cid`'s picture of `kind`, None until the world is
+        ready or while the zoom is closed.
+
+        "world": the world view mode of the client, shared by everybody and encoded once
+        per version. "zoom": the client's own zoom series, its frames stacked vertically;
+        the same series is served until the world or the zoom changes, so a repeated
+        request does not advance the animation. Only the copy of the window is taken under
+        the lock; drawing and encoding run without it."""
+        if not self.ready:
+            return None
+        c = self.client(cid)
+        v = c.view
+        if kind == "world":
+            mode = v.world_mode if mode is None else mode
+            if self._frames_stale:
+                # Nobody watched, so the pictures lag behind the world: draw it now.
+                version = self.frames.version
+                self.touch_frames(force=True)
+                self.frames.wait(version, STALE_WAIT_S)
+            version, its, data = self.frames.picture(mode, fmt)
+            meta = {"kind": "world", "mode": mode, "fmt": fmt, "count": 1, "its": its}
+            return ("world", mode, version), meta, data
+        if not v.zoom_on:
+            return None
+        with c.lock:
+            v2 = v.zoom_vis == "v2"
+            key = ("zoom", self._world_serial, v.zoom_serial, "cells" if v2 else fmt)
+            if c.zoom_cache is None or c.zoom_cache[0] != key:
+                with self._lock:
+                    key = ("zoom", self._world_serial, v.zoom_serial, "cells" if v2 else fmt)
+                    sl = v.zoom_slice(self.sim.world)
+                    events = v.take_events() if v2 else None
+                    sun = v.zoom_sun(self.sim.world) if v2 else None
+                    its = int(self.sim.world.Its)
+                    x0, y0 = v.V_XWin, v.V_YWin
+                if v2:
+                    data = v.cells_packet(sl, events)
+                    meta = {"kind": "zoom", "vis": "v2", "fmt": "cells", "count": 1, "its": its,
+                            "x0": x0, "y0": y0, "w": sl[0][0].shape[0], "h": sl[0][0].shape[1],
+                            "stride": CELL_DTYPE.itemsize, "sun": sun}
+                else:
+                    frames = v.zoom_frames(sl)
+                    data = ENCODERS[fmt](frames)
+                    meta = {"kind": "zoom", "vis": "v1", "mode": v.zoom_mode, "fmt": fmt,
+                            "count": len(frames), "its": its}
+                c.zoom_cache = (key, data, meta)
+            key, data, meta = c.zoom_cache
+        return key, meta, data
+
+    def set_watching(self, cid, on):
+        """A client with a live connection shows the page (True) or hid it (False)."""
+        self.client(cid).watching = bool(on)
+        self.touch_frames()
+
+    def touch_frames(self, force=False):
+        """Draw the world view now if it is out of date and someone watches it (or
+        `force`): it is not drawn after iterations nobody watches."""
+        if self.ready and self._frames_stale and (force or self._watched()):
+            with self._lock:
+                if self._frames_stale:
+                    self._visualize()
+
+    def view_click(self, cid, x, y, button):
+        """Mouse click on the world picture at pixel (x, y). With Inspect on, any button
+        selects the cell under the pointer (DoMouseAction); otherwise the left button
+        picks the next world view mode and the right one moves the zoom window there.
+        Delphi: Image1MouseUp."""
+        c = self.client(cid)
+        v = c.view
+        with self._lock:
+            if v.inspect:
+                caption = "Cell info"
+                cx, cy = cell_at(v, x, y, self.sim.world.BioMass)
+                if 0 < cx <= EnvX and 0 < cy <= EnvY:
+                    v.select(cx, cy)
+            else:
+                caption = v.click(x, y, button)
+        if caption:
+            c.say(caption)
+        return self.status(cid)
+
+    def zoom_click(self, cid, x, y):
+        """Click on the zoom window at pixel (x, y): selects the cell there, with or
+        without Inspect (Delphi: DoMouseAction in zoom mode)."""
+        c = self.client(cid)
+        cx, cy = zoom_cell_at(c.view, x, y)
+        if 0 < cx <= EnvX and 0 < cy <= EnvY:
+            c.view.select(cx, cy)
+            c.say("Cell info")
+        return self.status(cid)
+
+    def set_zoom(self, cid, open=None, mode=None, x0=None, y0=None, vis=None, rows=None,
+                 scale=None, cols=None):
+        """Open, close, pick the mode, look, size (cols, rows) or cell size (scale) of, or
+        move client `cid`'s zoom window."""
+        c = self.client(cid)
+        caption = c.view.set_zoom(open, mode, x0, y0, vis, rows, scale, cols)
+        if caption:
+            c.say(caption)
+        return self.status(cid)
+
+    def set_inspect(self, cid, on):
+        """Inspect button. Delphi: MCoPShadowButton7Click."""
+        c = self.client(cid)
+        c.view.inspect = bool(on)
+        c.say("Click on the image for cell info" if on else "")
+        return self.status(cid)
+
+    def clear_cell(self, cid):
+        """Close the Current Cell panel: no cell selected. Delphi: MCoPShadowButton6Click."""
+        self.client(cid).view.select(None, None)
+        return self.status(cid)
+
+    def cell_details(self, cid):
+        """The Current Cell Info window (Delphi: CellInfoForm), None without a live cell."""
+        if not self.ready:
+            return None
+        v = self.client(cid).view
+        with self._lock:
+            return cell_info_form(self.sim.world, v.cell_x, v.cell_y) if v.cell_on else None
+
+    def dna_stats(self, food="all", stage="all"):
+        """DNA statistics of the living cells (dnastats.compute), None before the world is
+        ready. Only the copy is taken under the lock; the counting runs outside it."""
+        if not self.ready:
+            return None
+        with self._lock:
+            key = (self._world_serial, food, stage)
+            cached = self._dna_stats
+            if cached is not None and cached[0] == key:
+                return cached[1]
+            snap = dnastats.snapshot(self.sim.world)
+        data = dnastats.compute(snap, food, stage)
+        self._dna_stats = (key, data)
+        return data
+
+    def set_view(self, cid, view_type, subtype):
+        """Pick a mode from a list: a world view mode, or a zoom mode (opens the zoom)."""
+        c = self.client(cid)
+        c.say(c.view.set_mode(view_type, subtype))
+        return self.status(cid)
+
+    def restore(self, cid, state):
+        """A page that reconnects to a server which has forgotten it (a restart) brings
+        back its view: {"view": View.state(), "inspect", "cell": {x, y}}. Ignored for a
+        client the server still knows. Returns whether it was applied."""
+        c = self.client(cid)
+        if not c.fresh:
+            return False
+        c.fresh = False
+        v = c.view
+        view = state.get("view") or {}
+        try:
+            if "world" in view:
+                v.set_world_mode(int(view["world"]["mode"]))
+            z = view.get("zoom")
+            if z:
+                v2 = z.get("vis") == "v2"
+                v.set_zoom(bool(z["open"]), int(z["mode"]), int(z["x0"]), int(z["y0"]),
+                           z.get("vis"), z.get("h") if v2 else None,
+                           int(z.get("scale") or 1) if v2 else None)
+            v.inspect = bool(state.get("inspect"))
+            cell = state.get("cell")
+            if cell and 0 < int(cell["x"]) <= EnvX and 0 < int(cell["y"]) <= EnvY:
+                v.select(int(cell["x"]), int(cell["y"]))
+        except (ValueError, TypeError, KeyError):
+            pass
+        return True
+
+    # --- world view pictures ---------------------------------------------------------
+
+    def _visualize(self):
+        """Hand the world to the render thread. Delphi calls Visualize after every
+        iteration (and when paused, after clicks). Caller holds the lock."""
+        self.frames.submit(self.sim.world, self.sim.stats.cur[F_EVO_MAX])
+        self._frames_stale = False
+
+    def _refresh_frames(self):
+        """The render thread skipped a snapshot while busy. While running, the next
+        iteration hands over a new one; when stopped, hand over the world now."""
+        if not self.running and self.ready:
+            with self._lock:
+                self._visualize()
+
+    def _world_changed(self):
+        """The world changed outside an iteration (restart, Doomsday, settings, Step,
+        Pause). Caller holds the lock."""
+        self._world_serial += 1
+        if self._watched():
+            self._visualize()
+        else:
+            self._frames_stale = True
+
+    def _watched(self):
+        """Someone looks at the world view: a connected client that shows its page, or a
+        request for the world picture within WATCH_TIMEOUT_S."""
+        if time.monotonic() - self._last_frame_request < WATCH_TIMEOUT_S:
+            return True
+        return any(c.watching for c in list(self._clients.values()))
+
+    # --- loop ------------------------------------------------------------------------
+
+    def _run(self):
+        try:
+            # The first call compiles the jitted code (~35 s, then cached). Warm up on a
+            # throwaway world so the real one starts at iteration 0 with the logo intact;
+            # the pictures too, so the first client does not wait for their compilation.
+            warm = Simulation(seed=self.seed)
+            warm.iterate(1)
+            warm_up_render(warm.world)
+            self.sim = Simulation(seed=self.seed)
+        except Exception as e:  # surfaced through status()
+            self.error = f"{type(e).__name__}: {e}"
+            self.message = "Simulation failed to start"
+            raise
+        self.message = ""
+        self.ready = True
+
+        while True:
+            with self._cond:
+                while not self._commands and not self.running and not self._stop:
+                    self._cond.wait()
+                if self._stop:
+                    return
+                commands = list(self._commands)
+                self._commands.clear()
+            for name, arg, done in commands:
+                try:
+                    self._apply(name, arg)
+                finally:
+                    done.set()
+            if self.running:
+                self._iteration()
+            self._update_speed()
+            self._emit()
+
+    def _apply(self, name, arg=None):
+        sim = self.sim
+        if name == "start":
+            if not self.running:
+                with self._lock:
+                    if sim.CurBio == 0 and not self._w_reset:  # WorkFlow: empty world -> new one
+                        sim.reset_board()
+                        self._world_changed()
+                self.running = True
+                self.message = "Run"
+                self._reset_speed()
+        elif name == "pause":
+            if self.running:
+                self.running = False
+                self.message = "Pause"
+                self.speed = 0.0
+                self._after_run()
+        elif name == "step":
+            if not self.running:
+                self.message = "Step"
+                self._iteration()
+                self._after_run()
+        elif name == "restart":
+            sim.random_par_do = True   # MCoPShadowButton4Click: a world with random parameters
+            self._restart()
+        elif name == "doomsday":
+            self.message = "DOOMSDAY"
+            with self._lock:
+                sim.doomsday()
+                self._world_changed()
+        elif name == "settings":
+            changes, restart = arg
+            with self._lock:
+                apply_settings(sim.world.envp, changes)   # TForm3.CollectData
+                if restart:
+                    sim.random_par_do = False  # BitBtn1Click: keep these parameters
+                else:
+                    ReCalcEnv(sim.world.envp)  # BitBtn2Click
+                    ReCalcDNAConsts(sim.world.envp)
+                    self._world_changed()
+            if restart:
+                self._restart()
+            else:
+                self.message = "Changes accepted"
+
+    def _restart(self):
+        self.message = "World restarted"
+        if self.running:
+            self._w_reset = True   # applied after the current iteration, as in WorkFlow
+        else:
+            with self._lock:
+                self.sim.reset_board()
+                self._season = None
+                self._world_changed()  # show the new world (Delphi waits for Start)
+
+    def _iteration(self):
+        sim = self.sim
+        with self._lock:
+            sim.iterate(1)
+            self._collect_events()
+            self.message = hint_message(int(sim.world.Its), self.message)
+            self._track_season()
+            if self._w_reset:
+                sim.reset_board()
+                self._w_reset = False
+                self._season = None
+            elif sim.CurBio == 0 and self.autorestart:
+                sim.reset_board()
+                self._season = None
+            self._world_changed()
+        self._speed_its += 1
+
+    def _collect_events(self):
+        """v2 zoom windows: note what happened in them in this iteration."""
+        for c in list(self._clients.values()):
+            v = c.view
+            if c.connections and v.zoom_on and v.zoom_vis == "v2":
+                v.accumulate(self.sim.world)
+
+    def _after_run(self):
+        """WorkFlow draws once more after its loop ends (Pause, Step). The last iteration
+        may have been skipped by a busy render thread; this hands it over again."""
+        with self._lock:
+            if self._watched():
+                self._visualize()
+
+    def _track_season(self):
+        """Season icon switching from TForm1.ReCalcEnv."""
+        P = self.sim.world.envp[0]
+        if not P["isSeason"] or P["SeasonIts"] <= 0:
+            return
+        p = P["SeasonCurr"] / P["SeasonIts"]
+        if P["SeasonType"]:
+            if p > 0.75:
+                self._season = 2
+            elif 0.25 < p < 0.75:
+                self._season = 1
+        else:
+            if p > 0.75:
+                self._season = 0
+            elif 0.25 < p < 0.75:
+                self._season = 3
+
+    def _reset_speed(self):
+        self._speed_its = 0
+        self._speed_t = time.monotonic()
+
+    def _update_speed(self):
+        dt = time.monotonic() - self._speed_t
+        if dt >= 0.5:
+            if self.running:
+                self.speed = self._speed_its / dt
+            self._reset_speed()

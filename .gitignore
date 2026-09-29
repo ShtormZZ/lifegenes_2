@@ -1,0 +1,43 @@
+# Secrets: SSH keys and host config for the VDS, env files with the admin password
+.ssh/
+*.pem
+*.key
+.env
+.env.*
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# Numba cache (backend/.numba_cache and any stray per-file cache)
+.numba_cache/
+*.nbi
+*.nbc
+
+# Tests and tools
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# Output of backend/tools/snapshot.py (PNGs in the root; pictures elsewhere stay tracked)
+/*.png
+
+# Logs
+*.log
+
+# Editors and OS
+.vscode/
+.idea/
+*.swp
+*~
+Thumbs.db
+Desktop.ini
+.DS_Store
