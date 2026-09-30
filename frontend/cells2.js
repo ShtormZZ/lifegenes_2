@@ -29,7 +29,9 @@
 //   the weapon it attacked with (the food's attack is shown before a module's);
 //   red dots in random places - it was attacked (5) or hit this time (10);  tail - it moved (points where it came from, wiggles);
 //   glow - it sent a message;  and short animations of moving, birth (with a light trail
-//   from the parent), attack, infection and death.
+//   from the parent), attack, infection and death. The events of a packet do not all start
+//   at once: each cell's a little later or sooner, and one lasts at least ~0.6 s even when
+//   the packets come faster (no flashing over the whole window several times a second).
 
 // CELL_DTYPE byte offsets
 const STRIDE_DEFAULT = 20;
@@ -80,8 +82,8 @@ const WEAPON = { // [shape, colour, size]
   [W.PARASITE]: ['spike', WEAPON_RED, 0.9],
 };
 // the burst where the blow lands
-const STRIKE_RGB = { [W.EAT]: [255, 70, 50], [W.BITE]: [255, 110, 60], [W.POISON]: [80, 230, 90],
-  [W.KILLER]: [255, 70, 50], [W.SCAVENGER]: [235, 210, 160], [W.PARASITE]: [255, 110, 60] };
+const STRIKE_RGB = { [W.EAT]: [230, 95, 75], [W.BITE]: [230, 125, 80], [W.POISON]: [95, 210, 100],
+  [W.KILLER]: [230, 95, 75], [W.SCAVENGER]: [225, 205, 165], [W.PARASITE]: [230, 125, 80] };
 
 // The weapons of cell c, each {w, at}: `at` - where on the front, radians from its middle
 // (positive: the left side of a cell going down, where gene 14's module is drawn). The
@@ -135,15 +137,29 @@ const ANIM_SHARE = 0.95;    // the animations end a little before the next packe
 const TEMPO = { // [share of the time, limit ms]
   move: [1, Infinity],
   turn: [0.6, 800],
-  aim: [0.35, 450], // an attacker turns to its victim, then strikes
-  birth: [0.8, 900],
-  trail: [1, 1600], // the light trail of a birth
-  attack: [0.7, 700],
-  strike: [1, 1000],
-  infect: [0.95, 1000],
-  death: [0.95, 1000],
 };
-const HIT_MS = 1400; // states, not moves: fixed (each packet starts them again)
+// Events (birth, attack, infection, hit, message, death) do not start with the packet all
+// together: each cell's starts up to `jitter` later (half the time between packets, within
+// JITTER), so a packet does not flash over the whole window at once. An event lasts at
+// least its least length, even when the packets come faster: then it goes on over the
+// next packets and does not start again while it lasts. Hits, attack marks, infected
+// membranes and messages last on while they keep coming, fading in and out.
+const JITTER = [250, 700];
+const FX = { // [share of the time between packets, least ms, most ms]
+  aim: [0.35, 250, 450], // an attacker turns to its victim, then strikes
+  birth: [0.8, 600, 900],
+  trail: [1, 800, 1600], // the light trail of a birth
+  attack: [0.7, 600, 700],
+  strike: [1, 700, 1000],
+  infect: [0.95, 600, 1000],
+  death: [0.95, 700, 1000],
+};
+const HIT_MS = 1400;   // red dots after the last hit
+const MARK_MS = 800;   // ... after the attack flag
+const FADE_IN_MS = 250;
+const FADE_OUT_MS = 700;
+const DOTS_MS = 1100;  // the red dots move to new places this often, each cell at its own time
+const GLOW_MS = 1500;  // the glow after the last message
 const MAX_CANVAS_PX = 16e6;
 
 // Background: the substances (0..40 per channel) plus white sunlight, up to +30% of white
@@ -153,7 +169,16 @@ const SUN_WHITE = 0.3 * 255;
 
 function lengths(period) {
   const d = period * ANIM_SHARE;
-  return Object.fromEntries(Object.entries(TEMPO).map(([k, [share, max]]) => [k, Math.min(d * share, max)]));
+  const len = Object.fromEntries(Object.entries(TEMPO).map(([k, [share, max]]) => [k, Math.min(d * share, max)]));
+  for (const [k, [share, least, most]] of Object.entries(FX)) len[k] = clamp(d * share, least, most);
+  len.jitter = clamp(d * 0.5, JITTER[0], JITTER[1]);
+  return len;
+}
+
+// A cell as it stood, without its events: a dying cell looks so until it dies.
+function standing(c, angle) {
+  return { ...c, ev: 0, from: undefined, fx: {}, ghost: undefined, angle, angle0: angle,
+    turnFrom: 0, turnLen: 1, wasStill: true };
 }
 
 // eyes: where they sit on the membrane, clockwise from the bottom, by the number of sensors
@@ -165,7 +190,6 @@ const EYES_FROM_MASS = 4;
 const L_MIN = 0.07;
 const L_MAX = 0.57;
 const MEMORY_RGB = [245, 130, 245];
-const GLOW_MS = 1100;
 // modules drift inside a cell standing still: this far (of the radius), coming back in
 const DRIFT = 0.07;
 const DRIFT_IN_MS = 700;
@@ -321,6 +345,7 @@ export class CellsView {
       // how the cell was drawn a moment ago, where it was in the last packet
       const before = carry.get(`${header.x0 + lx - dx},${header.y0 + ly - dy}`);
       c.wasStill = before ? before.still : true;
+      c.fx = this.effects(c, before, now);
       this.turn(c, stride > O_FACE ? bytes[o + O_FACE] : 0, before);
       // where it slides from, in cells: the last move, and the rest of the last slide
       // when this packet came before it ended
@@ -332,8 +357,84 @@ export class CellsView {
       cells.push(c);
     }
     this.bgCtx.putImageData(img, 0, 0);
+    if (this.animate) {
+      this.landings(cells);
+      // deaths of the last packets still going on stay (none of them in this one)
+      const died = new Set(cells.filter((c) => c.fx.death).map((c) => `${c.lx},${c.ly}`));
+      for (const o of this.cells) {
+        if (!(o.flags & F.ALIVE) && o.fx?.death?.end > now && !died.has(`${o.lx},${o.ly}`)) cells.push(o);
+      }
+    }
     this.cells = cells;
     this.start();
+  }
+
+  // The events of cell c as effects with their own times (ms, like performance.now()): those
+  // of this packet, starting up to len.jitter late, and those of the cell's last packet
+  // still going on (`before`: carry). An effect going on does not start again; the lasting
+  // ones (hit, infected, message) last on. Births, attacks, infections and deaths only
+  // while animating (not after the window moved).
+  effects(c, before, now) {
+    const fx = {};
+    const len = this.len;
+    const at = this.animate
+      ? now + hash(this.packet.x0 + c.lx, this.packet.y0 + c.ly, this.serial) * len.jitter : now;
+    const fresh = (e) => ({ ...e, serial: this.serial });
+    if (this.animate) {
+      if (before?.fx && !(c.ev & EV.BORN)) {
+        for (const [k, e] of Object.entries(before.fx)) if (e.end > now) fx[k] = e;
+      }
+      if (c.ev & EV.BORN && !fx.born) {
+        fx.born = fresh({ at, end: at + len.birth, dir: c.parentDir });
+        fx.trail = fresh({ at, end: at + len.trail, dir: c.parentDir });
+      }
+      if (c.ev & EV.ATTACK && c.attackDir && !fx.attack) {
+        fx.attack = fresh({ at, blow: at, end: at + len.attack, strikeEnd: at + len.strike,
+          dir: c.attackDir, kind: c.attackKind, aim: !(c.ev & EV.MOVE) });
+      }
+      if (c.ev & EV.INFECT && c.infectDir && !fx.infect) {
+        fx.infect = fresh({ at, end: at + len.infect, dir: c.infectDir });
+      }
+      if (c.ev & EV.DIED && !fx.death) {
+        fx.death = fresh({ at, end: at + len.death, kind: c.deathKind });
+        if (before?.cell) c.ghost = standing(before.cell, before.angle);
+      }
+    } else if (before?.fx) { // the lasting ones go on
+      for (const k of ['hit', 'infected', 'msg']) if (before.fx[k]?.end > now) fx[k] = before.fx[k];
+    }
+    // lasting: a new one extends one going on (a copy: that one is the last packet's)
+    const last = (k, ms, extra = {}) => {
+      const e = fx[k];
+      fx[k] = e ? { ...e, ...extra, end: Math.max(e.end, at + ms) } : fresh({ at, end: at + ms, ...extra });
+    };
+    const hit = Boolean(c.ev & EV.HIT);
+    if (hit || c.flags & F.ATTACKED) last('hit', hit ? HIT_MS : MARK_MS, { strong: hit || Boolean(fx.hit?.strong) });
+    if (c.ev & EV.INFECTED) last('infected', HIT_MS);
+    if (c.ev & EV.MSG && c.flags & F.ALIVE) last('msg', GLOW_MS);
+    return fx;
+  }
+
+  // A victim is hit, killed or infected when the blow (or the infection) reaches it, not at
+  // its own time: its new effects move there.
+  landings(cells) {
+    const at = new Map(cells.map((c) => [`${c.lx},${c.ly}`, c]));
+    const land = (c, dir, t, kinds) => {
+      const [dx, dy] = DIRS[dir];
+      const v = at.get(`${c.lx + dx},${c.ly + dy}`);
+      for (const k of kinds) {
+        const e = v?.fx[k];
+        if (e?.serial !== this.serial) continue;
+        const d = e.end - e.at;
+        e.at = t;
+        e.end = t + d;
+      }
+    };
+    for (const c of cells) {
+      const a = c.fx.attack;
+      if (a?.serial === this.serial) land(c, a.dir, a.blow, ['hit', 'death']);
+      const f = c.fx.infect;
+      if (f?.serial === this.serial) land(c, f.dir, f.at + (f.end - f.at) * 0.6, ['infected']);
+    }
   }
 
   // How each living cell of the current packet is drawn at `now`, by its world "x,y":
@@ -345,19 +446,21 @@ export class CellsView {
     const age = now - this.t0;
     for (const c of this.cells) {
       if (!(c.flags & F.ALIVE)) continue;
-      const [dx, dy] = this.animate ? this.slide(c, age) : [0, 0];
-      out.set(`${pk.x0 + c.lx},${pk.y0 + c.ly}`, { dx, dy, angle: this.angleAt(c, age), still: !(c.ev & EV.MOVE) });
+      const [dx, dy] = this.animate ? this.slide(c, age, now) : [0, 0];
+      out.set(`${pk.x0 + c.lx},${pk.y0 + c.ly}`,
+        { dx, dy, angle: this.angleAt(c, age), still: !(c.ev & EV.MOVE), cell: c, fx: c.fx });
     }
     return out;
   }
 
   // How far from its place the cell is drawn, in cells: sliding in from where it was
   // (c.from), or a newborn from its parent.
-  slide(c, age) {
-    if (c.ev & EV.BORN) {
-      if (!c.parentDir) return [0, 0];
-      const q = 0.55 * (1 - easeOut(clamp(age / this.len.birth, 0, 1)));
-      const [dx, dy] = DIRS[c.parentDir];
+  slide(c, age, now) {
+    const born = c.fx.born;
+    if (born && !c.from) {
+      if (!born.dir) return [0, 0];
+      const q = 0.55 * (1 - easeOut(clamp((now - born.at) / (born.end - born.at), 0, 1)));
+      const [dx, dy] = DIRS[born.dir];
       return [dx * q, dy * q];
     }
     if (!c.from) return [0, 0];
@@ -366,18 +469,21 @@ export class CellsView {
   }
 
   angleAt(c, age) {
-    const p = this.animate ? easeMove(clamp(age / (c.turnLen || this.len.turn), 0, 1)) : 1;
+    const t = age - (c.turnFrom || 0);
+    const p = this.animate ? easeMove(clamp(t / (c.turnLen || this.len.turn), 0, 1)) : 1;
     return c.angle0 + (c.angle - c.angle0) * p;
   }
 
   // Where the cell is turned (c.angle) and where it turns from (c.angle0): to its victim
-  // when it attacked without moving; else the direction of its planned or made move, or
+  // while it attacks without moving; else the direction of its planned or made move, or
   // of the move since the last packet; none: going down. `before`: how it was drawn at its
-  // last place (carry). An attacker that has to turn strikes after the turn (c.delay).
+  // last place (carry). An attacker turns when its attack starts and strikes after the
+  // turn (fx.attack.blow); c.turnFrom: when the turn starts, ms after the packet.
   turn(c, face, before) {
-    const aim = Boolean(c.ev & EV.ATTACK && c.attackDir && !(c.ev & EV.MOVE));
+    const a = c.fx.attack;
+    const aim = Boolean(a?.aim && !(c.ev & EV.MOVE));
     let dir = face >= 1 && face <= 4 ? face : (c.ev & EV.MOVE ? c.moveDir : 0);
-    if (aim) dir = c.attackDir;
+    if (aim) dir = a.dir;
     c.angle = FACE_ANGLE[dir] || 0;
     c.angle0 = before === undefined ? c.angle : before.angle;
     // the short way round (a half turn goes clockwise)
@@ -385,17 +491,28 @@ export class CellsView {
     while (d > Math.PI + 1e-6) d -= 2 * Math.PI;
     while (d <= -Math.PI + 1e-6) d += 2 * Math.PI;
     c.angle0 = c.angle - d;
-    c.turnLen = aim ? this.len.aim : this.len.turn;
-    c.delay = aim && this.animate && Math.abs(d) > 1e-3 ? this.len.aim : 0;
-    c.attackLen = Math.max(Math.min(this.len.attack, this.len.move - c.delay), 120);
+    c.turnFrom = 0;
+    c.turnLen = this.len.turn;
+    if (!aim) return;
+    if (a.serial === this.serial) { // a new attack: turn, then strike
+      c.turnFrom = a.at - this.t0;
+      c.turnLen = this.len.aim;
+      if (Math.abs(d) > 1e-3) {
+        a.blow = a.at + this.len.aim;
+        a.end = a.blow + this.len.attack;
+        a.strikeEnd = a.blow + this.len.strike;
+      }
+    } else if (a.blow > this.t0) { // still turning: on until the blow
+      c.turnLen = a.blow - this.t0;
+    }
   }
 
-  // How far the attack of cell c has gone (0..1) at `age`; null: no attack, or it is
-  // still turning to its victim.
-  attackP(c, age) {
-    if (!this.animate || !(c.ev & EV.ATTACK) || !c.attackDir) return null;
-    const t = age - c.delay;
-    return t < 0 ? null : clamp(t / c.attackLen, 0, 1);
+  // How far the attack of cell c has gone (0..1) at `now`; null: no attack, or it is
+  // not struck yet (still turning to its victim).
+  attackP(c, now) {
+    const a = c.fx.attack;
+    if (!a || !this.animate || now < a.blow || now >= a.end) return null;
+    return clamp((now - a.blow) / (a.end - a.blow), 0, 1);
   }
 
   start() {
@@ -443,25 +560,28 @@ export class CellsView {
     // under the cells: glows and birth trails
     for (const c of this.cells) {
       if (!(c.flags & F.ALIVE)) continue;
-      if (c.ev & EV.MSG) this.drawGlow(c, cx(c.lx), cy(c.ly), S, age, now);
-      if (c.ev & EV.BORN && this.animate) this.drawBirthTrail(c, cx(c.lx), cy(c.ly), S, age);
+      if (c.fx.msg) this.drawGlow(c, cx(c.lx), cy(c.ly), S, now);
+      if (c.fx.trail) this.drawBirthTrail(c, cx(c.lx), cy(c.ly), S, now);
     }
     for (const c of this.cells) {
-      if (!(c.flags & F.ALIVE)) {
-        this.drawDeath(c, cx(c.lx), cy(c.ly), S, age);
+      if (!(c.flags & F.ALIVE)) { // as it stood until it dies, then the death
+        if (c.ghost && now < c.fx.death.at) this.drawCell(c.ghost, cx(c.lx), cy(c.ly), S, 1, age, now);
+        else this.drawDeath(c, cx(c.lx), cy(c.ly), S, now);
         continue;
       }
+      const born = c.fx.born;
+      if (born && now < born.at) continue; // not born yet
       let x = cx(c.lx);
       let y = cy(c.ly);
       let scale = 1;
       if (this.animate) {
-        const [sx, sy] = this.slide(c, age);
+        const [sx, sy] = this.slide(c, age, now);
         x += sx * S;
         y += sy * S;
-        if (c.ev & EV.BORN) scale = 0.15 + 0.85 * easeOutBack(clamp(age / this.len.birth, 0, 1));
-        const p = this.attackP(c, age);
+        if (born) scale = 0.15 + 0.85 * easeOutBack(clamp((now - born.at) / (born.end - born.at), 0, 1));
+        const p = this.attackP(c, now);
         if (p !== null) {
-          const [dx, dy] = DIRS[c.attackDir];
+          const [dx, dy] = DIRS[c.fx.attack.dir];
           const lunge = Math.sin(Math.PI * p) * S * 0.24;
           x += dx * lunge;
           y += dy * lunge;
@@ -473,8 +593,8 @@ export class CellsView {
     if (this.animate) {
       for (const c of this.cells) {
         if (!(c.flags & F.ALIVE)) continue;
-        if (c.ev & EV.ATTACK && c.attackDir) this.drawStrike(c, cx(c.lx), cy(c.ly), S, age);
-        if (c.ev & EV.INFECT && c.infectDir) this.drawInfection(c, cx(c.lx), cy(c.ly), S, age);
+        if (c.fx.attack) this.drawStrike(c, cx(c.lx), cy(c.ly), S, now);
+        if (c.fx.infect) this.drawInfection(c, cx(c.lx), cy(c.ly), S, now);
       }
     }
     this.drawSelection(S, now);
@@ -624,7 +744,8 @@ export class CellsView {
     const r = r0 * k;
     if (r < 0.5) return;
     const damage = 1 - clamp(c.life / Math.max(c.mass, 1), 0, 1);
-    const infected = Boolean(c.ev & EV.INFECTED) && age < HIT_MS;
+    const inf = c.fx.infected;
+    const infected = Boolean(inf && now >= inf.at && now < inf.end);
 
     // tail: where the cell came from, wiggling
     if (c.ev & EV.MOVE && c.moveDir && scale > 0.6) {
@@ -682,14 +803,14 @@ export class CellsView {
       if (angle) ctx.restore();
     }
 
-    // attacked: red dots in random places over the body (new places with every packet),
-    // 5 for the attack flag, 10 when it was hit since the last packet (fading)
-    if ((c.flags & F.ATTACKED) || (c.ev & EV.HIT)) {
-      const hit = Boolean(c.ev & EV.HIT);
-      const a = hit ? 1 - clamp(age / HIT_MS, 0, 1) * 0.6 : 0.75;
-      const n = hit ? 10 : 5;
+    // attacked: red dots in random places over the body, 10 when it was hit, 5 for the
+    // attack flag; fading in and out, to new places every DOTS_MS (each cell at its time)
+    const hit = c.fx.hit;
+    if (hit && now >= hit.at && now < hit.end) {
+      const a = (hit.strong ? 0.85 : 0.6) * Math.min(1, (now - hit.at) / FADE_IN_MS, (hit.end - now) / FADE_OUT_MS);
+      const n = hit.strong ? 10 : 5;
       const dot = Math.max(0.9, S * 0.045);
-      const k0 = this.serial * 64;
+      const k0 = Math.floor(now / DOTS_MS + c.seed) * 64;
       ctx.fillStyle = `rgba(255, 45, 45, ${a})`;
       ctx.beginPath();
       for (let i = 0; i < n; i += 1) {
@@ -819,11 +940,11 @@ export class CellsView {
   // spike thrusts out and back.
   drawWeapons(c, r, S, light, age, now) {
     const { ctx } = this;
-    const p = this.attackP(c, age);
+    const p = this.attackP(c, now);
     for (const { w, at } of c.weapons) {
       const [shape, rgb, size] = WEAPON[w];
       const L = (S * 0.05 + r * 0.5) * size; // how far it sticks out
-      const act = p !== null && w === c.attackKind ? p : null;
+      const act = p !== null && w === c.fx.attack.kind ? p : null;
       const thrust = act === null ? 1 : 1 + 0.8 * Math.sin(Math.PI * act);
       ctx.save();
       ctx.rotate(at);
@@ -904,23 +1025,27 @@ export class CellsView {
     ctx.stroke();
   }
 
-  drawGlow(c, x, y, S, age, now) {
+  // A message: a soft glow, fading in and out, pulsing slowly (about once in 3 s).
+  drawGlow(c, x, y, S, now) {
+    const e = c.fx.msg;
+    if (now < e.at || now >= e.end) return;
     const { ctx } = this;
-    const p = clamp(age / GLOW_MS, 0, 1);
-    const pulse = 0.75 + 0.25 * Math.sin(now / 140 + c.seed * 6.283);
+    const a = Math.min(1, (now - e.at) / FADE_IN_MS, (e.end - now) / (FADE_OUT_MS * 1.5));
+    const pulse = 0.85 + 0.15 * Math.sin(now / 450 + c.seed * 6.283);
     const sp = this.glowSprite(this.bodyRadius(c, S));
-    ctx.globalAlpha = 0.5 * (1 - p) ** 1.4 * pulse + 0.08;
+    ctx.globalAlpha = 0.42 * a * pulse;
     ctx.drawImage(sp.canvas, x - sp.size / 2, y - sp.size / 2);
     ctx.globalAlpha = 1;
   }
 
   // A newborn: a light trail from where it came from (the parent), fading.
-  drawBirthTrail(c, x, y, S, age) {
-    const p = clamp(age / this.len.trail, 0, 1);
-    if (p >= 1) return;
+  drawBirthTrail(c, x, y, S, now) {
+    const e = c.fx.trail;
+    if (now < e.at || now >= e.end) return;
+    const p = (now - e.at) / (e.end - e.at);
     const { ctx } = this;
     const a = 0.38 * (1 - p) ** 1.5; // faint: a birth is common
-    if (!c.parentDir) { // the parent is not known: a light ring where it appears
+    if (!e.dir) { // the parent is not known: a light ring where it appears
       ctx.strokeStyle = `rgba(${TRAIL_RGB}, ${a})`;
       ctx.lineWidth = Math.max(1, S * 0.06);
       ctx.beginPath();
@@ -928,7 +1053,7 @@ export class CellsView {
       ctx.stroke();
       return;
     }
-    const [dx, dy] = DIRS[c.parentDir];
+    const [dx, dy] = DIRS[e.dir];
     const px = x + dx * S * 0.85;
     const py = y + dy * S * 0.85;
     const grad = ctx.createLinearGradient(px, py, x, y);
@@ -944,16 +1069,16 @@ export class CellsView {
   }
 
   // Where the blow lands, from the moment it is struck (after the attacker's turn).
-  drawStrike(c, x, y, S, age) {
-    if (age < c.delay) return;
-    const p = clamp((age - c.delay) / Math.max(this.len.strike - c.delay, 150), 0, 1);
-    if (p >= 1) return;
+  drawStrike(c, x, y, S, now) {
+    const e = c.fx.attack;
+    if (now < e.blow || now >= e.strikeEnd) return;
+    const p = (now - e.blow) / (e.strikeEnd - e.blow);
     const { ctx } = this;
-    const [dx, dy] = DIRS[c.attackDir];
+    const [dx, dy] = DIRS[e.dir];
     const tx = x + dx * S * 0.62;
     const ty = y + dy * S * 0.62;
-    const color = STRIKE_RGB[c.attackKind] || STRIKE_RGB[W.EAT];
-    const a = (1 - p) ** 1.2;
+    const color = STRIKE_RGB[e.kind] || STRIKE_RGB[W.EAT];
+    const a = 0.75 * (1 - p) ** 1.2;
     const rad = S * (0.12 + 0.3 * easeOut(p));
     ctx.strokeStyle = `rgba(${color[0]}, ${color[1]}, ${color[2]}, ${a})`;
     ctx.lineWidth = Math.max(1, S * 0.06);
@@ -965,8 +1090,8 @@ export class CellsView {
       ctx.lineTo(tx + Math.cos(ang) * rad, ty + Math.sin(ang) * rad);
       ctx.stroke();
     }
-    if (c.attackKind === W.POISON) { // droplets
-      ctx.fillStyle = `rgba(80, 230, 90, ${a})`;
+    if (e.kind === W.POISON) { // droplets
+      ctx.fillStyle = `rgba(95, 210, 100, ${a})`;
       for (let k = 0; k < 3; k += 1) {
         const ang = hash(c.lx, c.ly, 50 + k) * Math.PI * 2;
         ctx.beginPath();
@@ -976,15 +1101,16 @@ export class CellsView {
     }
   }
 
-  drawInfection(c, x, y, S, age) {
-    const p = clamp(age / this.len.infect, 0, 1);
-    if (p >= 1) return;
+  drawInfection(c, x, y, S, now) {
+    const e = c.fx.infect;
+    if (now < e.at || now >= e.end) return;
+    const p = (now - e.at) / (e.end - e.at);
     const { ctx } = this;
-    const [dx, dy] = DIRS[c.infectDir];
+    const [dx, dy] = DIRS[e.dir];
     const q = easeOut(p);
     const bx = x + dx * S * q;
     const by = y + dy * S * q;
-    const a = 1 - p * 0.7;
+    const a = 0.75 * (1 - p * 0.7);
     const g = ctx.createRadialGradient(bx, by, 0, bx, by, S * 0.3);
     g.addColorStop(0, `rgba(60, 255, 220, ${a})`);
     g.addColorStop(1, 'rgba(60, 255, 220, 0)');
@@ -994,13 +1120,14 @@ export class CellsView {
     ctx.fill();
   }
 
-  drawDeath(c, x, y, S, age) {
-    const p = clamp(age / this.len.death, 0, 1);
-    if (p >= 1 || !this.animate) return;
+  drawDeath(c, x, y, S, now) {
+    const e = c.fx.death;
+    if (!e || now < e.at || now >= e.end) return;
+    const p = (now - e.at) / (e.end - e.at);
     const { ctx } = this;
     const [h, s] = this.food[Math.min(c.food, 7)];
-    const col = c.deathKind === 2 ? 'rgba(255, 60, 50,' : c.deathKind === 1 ? null : 'rgba(150, 150, 185,';
-    const a = 0.7 * (1 - p) ** 2;
+    const col = e.kind === 2 ? 'rgba(225, 80, 70,' : e.kind === 1 ? null : 'rgba(150, 150, 185,';
+    const a = 0.6 * (1 - p) ** 2;
     const rr = S * (0.15 + 0.4 * easeOut(p));
     ctx.strokeStyle = col ? `${col} ${a})` : hsl(h, s * 0.6, 0.55, a);
     ctx.lineWidth = Math.max(1, S * 0.05);
