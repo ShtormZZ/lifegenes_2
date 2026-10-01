@@ -374,7 +374,11 @@ def _adult_module_text(v, P, mbz):
         65: f"If no food - eats its own Mass (+{eat_own_hungry} Energy per 1 Mass, -1 Health)",
         66: "If attacked by virus, kills it (-3 Health)",
         67: "Free sensors",
-        68: "Poisonous cell (a predator that eats it loses 2 Health per 1 Mass, a parasite 3 Health)",
+        # every attacker is poisoned (user decision, 2026-09-30)
+        68: ("Poisonous cell. Whoever attacks it is poisoned: a predator that eats it (by food "
+             "type, modules 55 and 56) or kills it (module 35) loses 2 Health per 1 Mass of it, "
+             "a parasite (by food type, module 57) and the vampire 48 lose 3 Health. Viruses "
+             "are immune. Poison resistant: poisons 19, 20, 58 and the guard 71 leave it alone"),
         # 69..71: not in Delphi (user decision, 2026-09-29)
         69: "Loner breeder - -50% Childbirth energy if no cells around",
         70: "Collective defence (+2 Shock absorption per nearby friendly cell)",
@@ -394,7 +398,8 @@ def _alltime_module_text(v, P):
     if v == 0:
         return "No"
     if 1 <= v <= 20:
-        return f"Extra Lifetime +{v} Lifetime, -{v} Energy"  # Delphi: -{v * 2}
+        # user decision, 2026-09-30 (Delphi: +{v} Lifetime, -{v * 2} Energy)
+        return f"Extra Lifetime +{v * 2} Lifetime, -{v} Energy"
     if v == 21:
         return "Rapid healing +1 Health regeneration, -5 Energy"
     if v == 22:
@@ -411,7 +416,7 @@ def _alltime_module_text(v, P):
     if v == 45:
         return "Shock resistance -50% Shock, -8 Energy"
     if 46 <= v <= 50:
-        price = int(P["BIOMoveEn"]) - (v - 45) * 2
+        price = int(P["BIOMoveEn"]) - (v - 45)  # Delphi: (v - 45) * 2 (2026-09-30)
         upkeep = "no upkeep" if v == 46 else f"-{v - 46} Energy per iteration"
         return f"Movement Energy discount. Movement price {price} Energy per movement, {upkeep}"
     if v == 51:
@@ -480,13 +485,17 @@ _CHILD = {
     7: "+3 to Shock absorption (-4 Energy)", 8: "+6 to Shock absorption (-6 Energy)",
     9: "If poor health then cell restores full health (-20 Energy)",
     10: "If poor health then heals itself (+1 Health, -5 Energy)",
-    11: "Movement Energy discount (-10 Movement Energy, -2 Energy)",
-    12: "Movement Energy discount (-20 Movement Energy, -3 Energy)",
-    13: "+5 all chemical resistance, -6 Movement Energy, +2 to Shock absorption (-10 Energy)",
+    # 11, 12: cheaper than all-time 46..50 (user decision, 2026-09-30; Delphi -2, -3 Energy)
+    11: "Movement Energy discount (-5 Movement Energy, -1 Energy)",
+    12: "Movement Energy discount (-10 Movement Energy, -2 Energy)",
+    13: "+5 all chemical resistance, -3 Movement Energy, +2 to Shock absorption (-10 Energy)",
     14: "Mass maintenance for 1 Energy, all-time modules 54-58 included",  # not in Delphi
     # 15, 16: not in Delphi (user decision, 2026-09-29)
     15: "Collective defence (+2 to Shock absorption per nearby friendly cell)",
-    16: "Collective movement (-6 Movement Energy per nearby friendly cell)",
+    16: "Collective movement (-3 Movement Energy per nearby friendly cell)",
+    # user decision, 2026-09-30
+    17: ("Hibernation. With no food, until its Max. Age, the cell does not die: Health does "
+         "not fall below 1 (-5 Energy)"),
 }
 
 _MOVE_TO = {
@@ -718,7 +727,7 @@ def cell_info_form(world, x, y):
     d_age = int(P["ConstDNAAge"][dna[3]])
     t = DNA_HaveAlltimeModuleLong(B, 1, 20)
     if t > 0:
-        d_age += t
+        d_age += t * 2
         enrgy -= t
     enrgy -= int(P["ConstDNATemp"][dna[5]])
     min_temp = dna[5]

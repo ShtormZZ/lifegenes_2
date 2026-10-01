@@ -91,9 +91,19 @@ def test_family_module_texts(w):
     assert txt(w, B, 14) == "Loner breeder - -50% Childbirth energy if no cells around"
     assert txt(w, B, 15).startswith("Collective guard. With nearby friendly cells, attacks")
     B = put(w, 5, 5, dna={13: 16, 14: 67, 15: 70})
-    assert txt(w, B, 13) == "Collective movement (-6 Movement Energy per nearby friendly cell)"
+    assert txt(w, B, 13) == "Collective movement (-3 Movement Energy per nearby friendly cell)"
     assert txt(w, B, 14) == "Free sensors"
     assert txt(w, B, 15) == "Collective defence (+2 Shock absorption per nearby friendly cell)"
+
+
+def test_child_module_texts_2026_09_30(w):
+    # 11, 12 cheaper; 17 new (user decision, 2026-09-30)
+    B = put(w, 5, 5, dna={13: 11})
+    assert txt(w, B, 13) == "Movement Energy discount (-5 Movement Energy, -1 Energy)"
+    B = put(w, 5, 5, dna={13: 12})
+    assert txt(w, B, 13) == "Movement Energy discount (-10 Movement Energy, -2 Energy)"
+    B = put(w, 5, 5, dna={13: 17})
+    assert txt(w, B, 13).startswith("Hibernation. With no food")
 
 
 def test_metabolism_text(w):
@@ -202,10 +212,11 @@ def test_window_costs_match_the_simulation(w):
 
 
 def test_extra_lifetime_text_and_cost(w):
-    # 1 Energy per point of lifetime, Delphi 2 (user decision, 2026-09-28)
+    # 2 lifetime per 1 Energy (user decision, 2026-09-30; Delphi: 1 per 2 Energy)
     B = put(w, 5, 5, dna={8: 12, 13: 3})
-    assert txt(w, B, 8) == "Extra Lifetime +12 Lifetime, -12 Energy"
+    assert txt(w, B, 8) == "Extra Lifetime +24 Lifetime, -12 Energy"
     d = ci.cell_info_form(w, 5, 5)
+    assert field(d, "Max. Age") == str(int(P(w)["ConstDNAAge"][B["DNA"][3]]) + 24)
     temp = -int(P(w)["ConstDNATemp"][25])
     assert field(d, "Unconditional Energy consumption - adult") == str(temp - 12)
 

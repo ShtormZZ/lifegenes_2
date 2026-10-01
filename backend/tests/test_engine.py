@@ -204,7 +204,9 @@ def test_apply_settings(engine):
     P = engine.sim.world.envp[0]
     assert st["message"] == "Changes accepted" and P["Sun_Up"] == 20
     assert P["EnvSun"][1] > 19                    # ReCalcEnv ran
-    assert P["ConstDNATemp"][0] == 42 and P["ConstDNAAge"][0] == 68   # ReCalcDNAConsts ran
+    assert P["ConstDNATemp"][0] == 42                                   # ReCalcDNAConsts ran
+    # lifetime by metabolism 40, 24, 16, 12, 8, 4 + BIOLifeAdd (user decision, 2026-09-30)
+    assert list(P["ConstDNAAge"][:6]) == [44, 28, 20, 16, 12, 8]
     assert engine.settings()["Sun_Up"] == 20
     with pytest.raises(ValueError):
         engine.apply_settings({"Sun_Up": 21})

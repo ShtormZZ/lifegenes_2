@@ -4,11 +4,12 @@ Expected values in the scenario tests are worked out by hand from LifeThreads.pa
 """
 import numpy as np
 import pytest
+from numba import njit
 
 from lifegenes import helpers as h
 from lifegenes import life
 from lifegenes.constants import EnvX, EnvY
-from lifegenes.environment import ReCalcDNAConsts, ReCalcEnv, set_default_params
+from lifegenes.environment import DiffuseChem, ReCalcDNAConsts, ReCalcEnv, set_default_params
 from lifegenes.pascal import seed_rng
 from lifegenes.simulation import Simulation, quadrants
 from lifegenes.state import World
@@ -192,15 +193,60 @@ def test_collective_defence_absorbs_2_shock_per_kin(w, module, mature):
     assert cell(w, 300, MID)["Life"] == cell(w, 200, MID)["Life"]
 
 
-def test_child_16_moves_6_cheaper_per_kin(w):
-    # user decision, 2026-09-29
+def test_child_16_moves_3_cheaper_per_kin(w):
+    # user decision, 2026-09-29; 3, not 6, since 2026-09-30
     w.envp[0]["BIOMatureEn"] = 255
     for x, genes in ((100, {13: 16}), (200, {})):
         # DNA 17 = 0x11: always moves; DNA 18 = 0x40: to the right
         put(w, x, MID, dna={1: 7, 2: 1, 17: 0x11, 18: 0x40, **genes}, Mass=5, Life=5, Energy=100)
         _kin_around(w, x, 2)
     run_iteration(w)
-    assert cell(w, 100, MID)["Energy"] - cell(w, 200, MID)["Energy"] == 2 * 6
+    assert cell(w, 100, MID)["Energy"] - cell(w, 200, MID)["Energy"] == 2 * 3
+
+
+def _starve(w, x, **fields):
+    """A young O-eater (food 1) with no O under it, no Energy and 1 Health: it starves."""
+    w.EnvO[x, MID] = 0
+    values = dict(Mass=3, Life=1, Energy=0)
+    values.update(fields)
+    return put(w, x, MID, **values)
+
+
+def test_child_17_hibernates_without_food(w):
+    # user decision, 2026-09-30: no food -> Health stays at least 1 for 5 Energy
+    _starve(w, 100, dna={2: 1, 13: 17})
+    _starve(w, 200, dna={2: 1})
+    run_iteration(w)
+    assert not cell(w, 100, MID)["free"] and cell(w, 100, MID)["Life"] == 1
+    assert cell(w, 200, MID)["free"]                     # starved to death
+
+
+def test_child_17_does_not_save_the_old_or_the_adult(w):
+    age = int(w.envp[0]["ConstDNAAge"][2])               # DNA 3 = 2: lifetime 16
+    _starve(w, 100, dna={2: 1, 13: 17}, LifeCount=age - 1)     # the last young iteration
+    _starve(w, 200, dna={2: 1, 13: 17}, LifeCount=age)         # old
+    _starve(w, 300, dna={2: 1, 13: 17}, mature=True)           # child modules are for the young
+    run_iteration(w)
+    assert not cell(w, 100, MID)["free"]
+    assert cell(w, 200, MID)["free"] and cell(w, 300, MID)["free"]
+
+
+def test_child_17_costs_5_only_without_food(w):
+    for x, genes in ((100, {13: 17}), (200, {})):
+        put(w, x, MID, dna={2: 1, **genes}, Mass=3, Life=3, Energy=100)          # fed
+        _starve(w, x + 300, dna={2: 1, **genes}, Life=3, Energy=100)             # not fed
+    run_iteration(w)
+    assert cell(w, 100, MID)["Energy"] == cell(w, 200, MID)["Energy"]
+    assert cell(w, 500, MID)["Energy"] - cell(w, 400, MID)["Energy"] == 5
+
+
+@pytest.mark.parametrize("module, upkeep", [(11, 1), (12, 2)])
+def test_child_11_12_move_discount_upkeep(w, module, upkeep):
+    # cheaper than all-time 46..50 (user decision, 2026-09-30; Delphi 2 and 3)
+    put(w, 100, MID, dna={2: 1, 13: module}, Mass=3, Life=3, Energy=100)
+    put(w, 200, MID, dna={2: 1}, Mass=3, Life=3, Energy=100)
+    run_iteration(w)
+    assert cell(w, 200, MID)["Energy"] - cell(w, 100, MID)["Energy"] == upkeep
 
 
 def test_adult_69_loner_breeds_for_half(w):
@@ -418,11 +464,24 @@ def test_child_14_mass_upkeep_is_one_until_adult(w, alltime, saved):
 
 @pytest.mark.parametrize("module", [1, 7, 20])
 def test_extra_lifetime_costs_one_energy_per_point(w, module):
-    # all-time 1..20: +N lifetime for N Energy per iteration, Delphi 2N (user decision, 2026-09-28)
+    # all-time 1..20: +2N lifetime for N Energy per iteration (user decision, 2026-09-30;
+    # Delphi: +N for 2N)
     put(w, 100, MID, dna={2: 1, 8: module}, Mass=5, Life=5, Energy=100)
     put(w, 200, MID, dna={2: 1}, Mass=5, Life=5, Energy=100)
     run_iteration(w)
     assert cell(w, 200, MID)["Energy"] - cell(w, 100, MID)["Energy"] == module
+
+
+@pytest.mark.parametrize("module", [1, 7, 20])
+def test_extra_lifetime_adds_two_per_point(w, module):
+    # user decision, 2026-09-30; DNA 3 = 2 (x1): lifetime 16 without the module
+    limit = int(w.envp[0]["ConstDNAAge"][2]) + 2 * module
+    put(w, 100, MID, dna={2: 1, 8: module}, Mass=5, Life=5, Energy=100, LifeCount=limit - 1)
+    put(w, 200, MID, dna={2: 1, 8: module}, Mass=5, Life=5, Energy=100, LifeCount=limit)
+    run_iteration(w)
+    # the first reaches the limit and does not age yet; the second is 1 past it:
+    # -1 -1 Health, +1 Shock
+    assert cell(w, 100, MID)["Life"] - cell(w, 200, MID)["Life"] == 3
 
 
 def _hit(w, attacker, victim=None, victim_mature=False, hit=lambda w: cell(w, 101, MID)["Actions"] == 53):
@@ -476,6 +535,47 @@ def test_killer_35_spares_kin_and_pays_shock_by_victim_mass(w):
     assert _hit(w, {14: 35}, {1: 7}, hit=lambda w: cell(w, 101, MID)["free"])
     assert not cell(w, 201, MID)["free"]
     assert cell(w, 200, MID)["Life"] - cell(w, 100, MID)["Life"] == 2 + 10 // 2
+
+
+def _poison_toll(w, attacker):
+    """Health the attacker (a mature cell with DNA `attacker`) loses to the poison of adult
+    module 68: the same fight (same seed) against a stranger without and with 68. Seeds are
+    tried until the victim is attacked; None if it never is."""
+    saved = [a.copy() for a in (w.BioMass, w.EnvO, w.EnvCO, w.EnvBI)]
+    for seed in range(1, 40):
+        lives = []
+        for poison in (False, True):
+            for a, s in zip((w.BioMass, w.EnvO, w.EnvCO, w.EnvBI), saved):
+                a[...] = s
+            seed_rng(seed)
+            put(w, 100, MID, dna={2: 1, **attacker}, mature=True, Mass=30, Life=24, Energy=200)
+            put(w, 101, MID, dna={1: 7, 2: 1, 15: 68 if poison else 0}, mature=True,
+                Mass=3, Life=3, Energy=100)
+            run_iteration(w)
+            victim = cell(w, 101, MID)
+            lives.append(int(cell(w, 100, MID)["Life"]))
+        if 51 <= victim["Actions"] <= 55 or victim["DNA"][14] == 46:
+            return lives[0] - lives[1]
+    return None
+
+
+@pytest.mark.parametrize("attacker, toll", [
+    ({2: 3, 14: 9}, 6),       # predator (by food type) eats it: 2 per Mass
+    ({2: 6}, 6),              # small predator
+    ({14: 55}, 6),            # scavengers
+    ({14: 56}, 6),
+    ({14: 35}, 6),            # killer
+    ({2: 4}, 3),              # parasite (by food type): 3
+    ({14: 57}, 3),            # parasite module
+    ({14: 48}, 3),            # vampire
+    ({4: 10, 7: 4}, 0),       # viruses are immune
+    ({14: 46}, 0),            # prion
+])
+def test_poison_68_hurts_every_attacker_but_viruses(w, attacker, toll):
+    # Delphi poisoned only predators and parasites by food type (user decision, 2026-09-30)
+    w.envp[0]["BIOEO"] = 80                          # the killer is fed with more than 20 Energy
+    w.envp[0]["BIOVirusVictimDeathChance"] = 0
+    assert _poison_toll(w, attacker) == toll
 
 
 def test_food_attack_keeps_its_actions_after_a_module_attack(w):
@@ -587,6 +687,57 @@ def test_same_seed_same_world():
     b.iterate(15)
     assert np.array_equal(a.world.BioMass, b.world.BioMass)
     assert np.array_equal(a.world.EnvCO, b.world.EnvCO)
+
+
+@njit(cache=False)
+def _diffuse_scatter(Env, EE, diffuse, is_flow):
+    """DiffuseChem as ported from Delphi (up to 2026-09-30): each cell scatters its shares,
+    in float64 rounded to float32 per share."""
+    EE[:, :] = 0
+    right = diffuse + 0.05 if is_flow else diffuse
+    for i in range(1, EnvX + 1):
+        for j in range(1, EnvY + 1):
+            e = Env[i, j]
+            if i > 1:
+                EE[i - 1, j] += e * diffuse
+            if i < EnvX:
+                EE[i + 1, j] += e * right
+            if j > 1:
+                EE[i, j - 1] += e * diffuse
+            if j < EnvY:
+                EE[i, j + 1] += e * diffuse
+            if i > 1 and j > 1 and i < EnvX and j < EnvY:
+                EE[i, j] -= 4 * e * diffuse
+            elif ((i == 1 and 1 < j < EnvY) or (i == EnvX and 1 < j < EnvY)
+                  or (j == 1 and 1 < i < EnvX) or (j == EnvY and 1 < i < EnvX)):
+                EE[i, j] -= 3 * e * diffuse
+            else:
+                EE[i, j] -= 2 * e * diffuse
+            if i < EnvX and is_flow:
+                EE[i, j] -= 0.05 * e
+    for i in range(1, EnvX + 1):
+        for j in range(1, EnvY + 1):
+            Env[i, j] += EE[i, j]
+
+
+@pytest.mark.parametrize("diffuse", [0.0, 0.03, 0.2, 0.25])
+@pytest.mark.parametrize("is_flow", [False, True])
+def test_diffuse_float32_matches_the_scatter_loop(diffuse, is_flow):
+    # the float32 gathering DiffuseChem (2026-09-30) differs from Delphi's loop in the
+    # last digits only, and keeps the total
+    rng = np.random.default_rng(7)
+    env = np.zeros((EnvX + 1, EnvY + 1), np.float32)
+    env[1:, 1:] = rng.random((EnvX, EnvY), np.float32) * 100
+    env[1, :] = env[EnvX, :] = 500                # spikes on the edges and in the corners
+    env[1:, 1] = env[1:, EnvY] = 0
+    env[1, 1] = env[EnvX, EnvY] = 1000
+    ref = env.copy()
+    ee = np.zeros_like(env)
+    for _ in range(3):
+        DiffuseChem(env, ee, diffuse, is_flow)
+        _diffuse_scatter(ref, ee, diffuse, is_flow)
+    assert np.allclose(env, ref, rtol=1e-5, atol=1e-4)
+    assert env.sum(dtype=np.float64) == pytest.approx(ref.sum(dtype=np.float64), rel=1e-6)
 
 
 def test_random_restart_runs():

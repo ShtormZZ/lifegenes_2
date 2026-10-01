@@ -68,10 +68,10 @@ BIRTHCOLOR_G = np.array([150, 0, 160, 180, 140, 160, 180, 200, 160, 180, 210, 15
 # Delphi: Globals.pas, [0..14]
 BIRTHCOLOR_B = np.array([240, 0, 250, 240, 140, 160, 180, 200, 200, 0, 180, 240, 140, 240, 140], dtype=np.uint8)
 # [1..24] (index 0 is padding): the largest value of each gene. All-time modules (8, 9)
-# go up to 64, child modules (13) up to 16 and adult modules (14, 15) up to 71; Delphi
+# go up to 64, child modules (13) up to 17 and adult modules (14, 15) up to 71; Delphi
 # had 63, 13 and 68 (child module 14 added 2026-09-28; all-time 64, child 15, 16 and
-# adult 69..71 added 2026-09-29).
-DNAVar = np.array([0, 255, 6, 5, 14, 25, 10, 26, 64, 64, 255, 255, 15, 16, 71, 71, 255, 255, 255, 255, 100, 203, 203, 203, 203], dtype=np.uint8)
+# adult 69..71 added 2026-09-29; child 17 added 2026-09-30).
+DNAVar = np.array([0, 255, 6, 5, 14, 25, 10, 26, 64, 64, 255, 255, 15, 17, 71, 71, 255, 255, 255, 255, 100, 203, 203, 203, 203], dtype=np.uint8)
 # Delphi: Unit1.pas, [1..43] (index 0 is padding)
 PIC1 = np.array([0, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 5, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9, 9, 9, 0], dtype=np.uint8)
 # Delphi: Unit1.pas, [1..43] (index 0 is padding)
