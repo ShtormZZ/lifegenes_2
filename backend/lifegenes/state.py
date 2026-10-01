@@ -3,7 +3,7 @@
 Field names keep the Pascal spelling so ported code can be compared with the original
 line by line. Arrays that are 1-based in Pascal get one extra leading element (index 0
 unused; for the grid it doubles as the "off-world" sentinel row/column produced by
-GetY and rejected by TestXY). Numba cannot handle nested boolean arrays, so boolean
+GetY and rejected by the neighbour queries). Numba cannot handle nested boolean arrays, so boolean
 array fields are stored as uint8 (0/1).
 """
 from dataclasses import dataclass, field

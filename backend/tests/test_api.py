@@ -131,6 +131,18 @@ def test_changing_the_world_needs_admin(client):
         assert anon.get(path).status_code == 200, path
 
 
+def test_perf_is_for_the_admin(client):
+    assert anonymous().get("/api/perf").status_code == 401
+    before = client.get("/api/perf").json()
+    assert before["phases"][:2] == ["reset", "life"] and before["every"] == 50
+    for _ in range(50):
+        client.post("/api/control/step")
+    after = client.get("/api/perf").json()
+    assert after["version"] > before["version"] and len(after["ms"]) > len(before["ms"])
+    assert after["ms"][-1][1] > 0                        # life took some time
+    assert client.get(f"/api/perf?since={after['version']}").json() == {"version": after["version"]}
+
+
 def test_login_and_logout(client):
     anon = anonymous()
     r = anon.post("/api/login", json={"password": "guess"})

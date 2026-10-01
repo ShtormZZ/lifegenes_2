@@ -4,10 +4,9 @@ Delphi runs four LifeThread instances, one per world quadrant. Here the same cod
 quadrant by quadrant (see simulation.py). Per-thread state is the round-robin neighbour
 pointer `Napr`, kept in `napr[q]` for quadrant q.
 
-Pascal locals of Iteration are declared once per call and keep their value from one cell
-to the next; the port declares them before the cell loop for the same reason (e.g.
-`BaseEnrg` can leak from the previous cell). Byte-typed locals are wrapped with u8()
-where the arithmetic can leave 0..255.
+Every local of Iteration is set for each cell before it is read: nothing carries over
+from the previous cell (2026-10-01). Byte-typed locals are wrapped with u8() where the
+arithmetic can leave 0..255.
 """
 import numpy as np
 from numba import njit
@@ -29,11 +28,6 @@ _JIT = dict(cache=True, nogil=True)
 
 
 # --- neighbour queries (Delphi: LifeThreads.pas:2210-2491) --------------------------
-
-@njit(**_JIT)
-def TestXY(x, y):
-    return x > 0 and y > 0 and x <= EnvX and y <= EnvY
-
 
 @njit(**_JIT)
 def _wrap_x(x):
@@ -88,19 +82,22 @@ def isPartner(BioMass, x, y):
 
 
 @njit(**_JIT)
-def BioNearCount(BioMass, x, y, DNAMod):
-    c = 0
-    if DNAMod == 0:
-        c += isUsed(BioMass, x, y - 1)
-        c += isUsed(BioMass, x, y + 1)
-        c += isUsed(BioMass, x - 1, y)
-        c += isUsed(BioMass, x + 1, y)
-    else:
-        c += isUsedDNA(BioMass, x, y - 1, DNAMod)
-        c += isUsedDNA(BioMass, x, y + 1, DNAMod)
-        c += isUsedDNA(BioMass, x - 1, y, DNAMod)
-        c += isUsedDNA(BioMass, x + 1, y, DNAMod)
-    return c
+def BioNearCount(BioMass, x, y):
+    """Living neighbours, of any family: sensors 191..193."""
+    return (isUsed(BioMass, x, y - 1) + isUsed(BioMass, x, y + 1)
+            + isUsed(BioMass, x - 1, y) + isUsed(BioMass, x + 1, y))
+
+
+@njit(**_JIT)
+def BioNearCountRelated(BioMass, x, y, kin):
+    """Living neighbours of the family `kin` (DNA[1], cuckoos included): sensors 194..196 and
+    the cluster of the collective modules (adult 37, 38, 39, 42, 70, 71; child 15, 16).
+    Until 2026-10-01 one function counted both, and kin 0 meant "any family", so for a cell
+    of family 0 the sensors 194..196 counted strangers too (user decision, 2026-10-01).
+    Delphi's cluster was the neighbours with a collective module, of any family (user
+    decision, 2026-09-29)."""
+    return (isUsedDNA(BioMass, x, y - 1, kin) + isUsedDNA(BioMass, x, y + 1, kin)
+            + isUsedDNA(BioMass, x - 1, y, kin) + isUsedDNA(BioMass, x + 1, y, kin))
 
 
 @njit(**_JIT)
@@ -140,7 +137,7 @@ def LookForNearLife(BioMass, x, y, pref, napr, q):
     v4 = isUsed(BioMass, x + 1, y)
     if not (v1 or v2 or v3 or v4):
         return 0
-    if 0 < pref < 5 and _pick(v1, v2, v3, v4, pref):
+    if _pick(v1, v2, v3, v4, pref):  # callers always pass pref in 1..4
         return pref
     return _round_robin(v1, v2, v3, v4, napr, q)
 
@@ -234,17 +231,6 @@ def BioCollectModuleCount(BioMass, x, y):
 
 
 @njit(**_JIT)
-def BioCollectCount(BioMass, x, y, kin):
-    """The cluster of the collective modules (adult 37, 38, 39, 42, 70, 71; child 15, 16):
-    living neighbours of the cell's own family (DNA[1] == kin, or a cuckoo: all-time
-    module 64), whatever their modules.
-    Delphi counted neighbours with a collective module, of any family (user decision,
-    2026-09-29)."""
-    return (isUsedDNA(BioMass, x, y - 1, kin) + isUsedDNA(BioMass, x, y + 1, kin)
-            + isUsedDNA(BioMass, x - 1, y, kin) + isUsedDNA(BioMass, x + 1, y, kin))
-
-
-@njit(**_JIT)
 def LookInDir(BioMass, EnvO, EnvCO, EnvBI, x, y, pos, LookType, LookPar):
     y1 = GetY(y, pos)
     x1 = GetX(x, pos)
@@ -270,12 +256,14 @@ def LookInDir(BioMass, EnvO, EnvCO, EnvBI, x, y, pos, LookType, LookPar):
 
 
 # --- sensors (Delphi: LifeThreads.pas:1288-1495) -----------------------------------
+# The value of sensor gene `code` (DNA 21..24); unlisted codes (86, 188..190) are False.
+# Iteration calls the function of the code's group. A jitted call that gets arrays updates
+# their reference counts atomically on entry and on every return (~70 ns for the 4 arrays),
+# so only the sensors that look at the neighbours get them (2026-10-01: the life phase -25 %).
 
 @njit(**_JIT)
-def _sensor(code, Bio, P, BioMass, EnvO, EnvCO, EnvBI, x, y, ESun, ETemp, likepos,
-            NoFood, Shock, DAge, isAttacked, Mature, MsgRcvd, Memory):
-    """Value of sensor gene `code` (DNA 21..24). Unlisted codes (86, 188..190) are False."""
-    # INNER
+def _sensor_inner(code, Bio, P, NoFood, Shock, DAge, isAttacked, Mature, MsgRcvd, Memory):
+    """Sensors 1..100: the cell itself."""
     if code == 1:
         return NoFood
     if code == 2:
@@ -345,7 +333,9 @@ def _sensor(code, Bio, P, BioMass, EnvO, EnvCO, EnvBI, x, y, ESun, ETemp, likepo
     if 77 <= code <= 80:
         return MsgRcvd < (code - 76) * 3
     if code == 81:
-        return Bio.NextMovie < 5
+        # wanted to move, but the place was taken; until 2026-10-01 a cell that did not try
+        # counted too (user decision)
+        return 0 < Bio.NextMovie < 5
     if code == 82:
         return Bio.NextMovie > 5
     if code == 83:
@@ -365,31 +355,37 @@ def _sensor(code, Bio, P, BioMass, EnvO, EnvCO, EnvBI, x, y, ESun, ETemp, likepo
         return Bio.Mass < 10
     if 91 <= code <= 100:
         return pas_random(code - 89) == 0
-    # OUTER: 101..148 substance thresholds, 8 per block (>5..>40, <5..<40)
-    if 101 <= code <= 148:
+    return False
+
+
+@njit(**_JIT)
+def _sensor_env(code, co, o, bi, ESun, ETemp):
+    """Sensors 101..168: the substances (co, o, bi), light and temperature of the cell's place."""
+    # 101..148 substance thresholds: CO, O, BIOD, 16 each (>5..>40, <5..<40)
+    if code <= 148:
         block = (code - 101) // 16
         k = (code - 101) % 16
         if block == 0:
-            v = EnvCO[x, y]
+            v = co
         elif block == 1:
-            v = EnvO[x, y]
+            v = o
         else:
-            v = EnvBI[x, y]
+            v = bi
         if k < 8:
             return v > (k + 1) * 5
         return v < (k - 7) * 5
     if code == 149:
-        return EnvO[x, y] < EnvCO[x, y]
+        return o < co
     if code == 150:
-        return EnvO[x, y] < EnvBI[x, y]
+        return o < bi
     if code == 151:
-        return EnvCO[x, y] < EnvO[x, y]
+        return co < o
     if code == 152:
-        return EnvCO[x, y] < EnvBI[x, y]
+        return co < bi
     if code == 153:
-        return EnvBI[x, y] < EnvCO[x, y]
+        return bi < co
     if code == 154:
-        return EnvBI[x, y] < EnvO[x, y]
+        return bi < o
     if 155 <= code <= 158:
         return ESun > 10 - (code - 155) * 2
     if 159 <= code <= 162:
@@ -406,25 +402,36 @@ def _sensor(code, Bio, P, BioMass, EnvO, EnvCO, EnvBI, x, y, ESun, ETemp, likepo
         return ETemp < 15
     if code == 168:
         return ETemp < 10
+    return False
+
+
+@njit(**_JIT)
+def _sensor_look(code, BioMass, EnvO, EnvCO, EnvBI, x, y, likepos):
+    """Sensors 169..190: the neighbouring place in the favourite direction."""
     if code == 169:
         return LookInDir(BioMass, EnvO, EnvCO, EnvBI, x, y, likepos, 0, 0)
     if 170 <= code <= 187:
         look_type = (code - 170) // 3 + 1
         look_par = ((code - 170) % 3 + 1) * 10
         return LookInDir(BioMass, EnvO, EnvCO, EnvBI, x, y, likepos, look_type, look_par)
-    # Vision, 4 cells
+    return False
+
+
+@njit(**_JIT)
+def _sensor_vision(code, Bio, BioMass, x, y):
+    """Sensors 191..203: the 4 neighbours."""
     if code == 191:
-        return BioNearCount(BioMass, x, y, 0) > 2
+        return BioNearCount(BioMass, x, y) > 2
     if code == 192:
-        return BioNearCount(BioMass, x, y, 0) < 2
+        return BioNearCount(BioMass, x, y) < 2
     if code == 193:
-        return BioNearCount(BioMass, x, y, 0) == 0
+        return BioNearCount(BioMass, x, y) == 0
     if code == 194:
-        return BioNearCount(BioMass, x, y, Bio.DNA[1]) > 2
+        return BioNearCountRelated(BioMass, x, y, Bio.DNA[1]) > 2
     if code == 195:
-        return BioNearCount(BioMass, x, y, Bio.DNA[1]) < 2
+        return BioNearCountRelated(BioMass, x, y, Bio.DNA[1]) < 2
     if code == 196:
-        return BioNearCount(BioMass, x, y, Bio.DNA[1]) == 0
+        return BioNearCountRelated(BioMass, x, y, Bio.DNA[1]) == 0
     if code == 197:
         return BioCollectModuleCount(BioMass, x, y) < 2
     if code == 198:
@@ -468,7 +475,18 @@ def _condition(code, Sensor, Memory, MsgRcvd, dna10, dna11, NoFood, isAttacked):
 
 
 @njit(**_JIT)
-def _likepos(dna7, previous):
+def _emergency_condition(k, Sensor, Memory, MsgRcvd, dna10, dna11):
+    """Condition of the emergency module (DNA 12) by its place k in a group of three:
+    0 Sensor 3, 1 Decision 1, 2 Decision 2. Evaluated only when the module needs it."""
+    if k == 0:
+        return Sensor[3]
+    if k == 1:
+        return BIO_DecisionA(Sensor[1], Sensor[2], Sensor[3], Sensor[4], Memory, MsgRcvd > 0, dna10)
+    return BIO_DecisionB(Sensor[1], Sensor[2], Sensor[3], Sensor[4], Memory, MsgRcvd > 0, dna11)
+
+
+@njit(**_JIT)
+def _likepos(dna7):
     # Delphi: LifeThreads.pas:356
     if dna7 == 0:
         return pas_random(4) + 1
@@ -516,9 +534,7 @@ def _likepos(dna7, previous):
         return MISC_GetRandomFromThree(4, 4, 1)
     if dna7 == 25:
         return MISC_GetRandomFromThree(4, 4, 2)
-    if dna7 == 26:
-        return MISC_GetRandomFromThree(4, 4, 3)
-    return previous
+    return MISC_GetRandomFromThree(4, 4, 3)  # 26, the largest value (DNAVar[7])
 
 
 @njit(**_JIT)
@@ -546,13 +562,51 @@ def _mutation_rate(P, Bio):
 
 @njit(**_JIT)
 def _mutate(P, child):
-    """One random gene gets a random value. Returns True if applied."""
-    tmp = pas_random(DNAMax) + 1
+    """One random gene of 2..24 gets a random value. Returns True if applied.
+    Gene 1 (the family) is left out: the caller recomputes it from genes 3, 4, 14 and 15
+    right after, so its mutation was lost while EvoTree still grew (user decision,
+    2026-10-01; Delphi drew 1..24)."""
+    tmp = pas_random(DNAMax - 1) + 2
     tmp2 = pas_random(DNAVar[tmp] + 1)
     if tmp != 2 or P.DNAFoodTypeOn[tmp2] != 0:
         child.DNA[tmp] = tmp2
         return True
     return False
+
+
+# --- what one cell does to another (user decision, 2026-10-01) -------------------------
+# The limits a cell's own turn ends with (Health and Energy caps, death) apply to its
+# neighbour at once. Before, a neighbour that had had its turn kept the change until its
+# next turn, in the next iteration: it lived on with no Health, or over its Energy cap.
+
+@njit(**_JIT)
+def _wound(EnvO, EnvCO, EnvBI, V, x, y, d):
+    """Another cell takes d Health from the cell V at (x, y); V dies when it runs out."""
+    V.Life = V.Life - d
+    if V.Life <= 0:
+        FLAGS_SetAttack(V, True)  # marks the kill (view 7)
+        BIO_EraseCellMassToEnv(EnvO, EnvCO, EnvBI, V.Mass, x, y)
+        BIO_EraseCell(V)
+        V.Actions = 55
+
+
+@njit(**_JIT)
+def _give_energy(P, V, e):
+    """Another cell gives the cell V e Energy, up to V's storage limit."""
+    en = np.int64(V.Energy) + e
+    cap = np.int64(V.Mass) * P.BIOStoreEn
+    V.Energy = cap if en > cap else en
+
+
+@njit(**_JIT)
+def _lose_mass(P, V, d):
+    """Another cell takes d Mass from the cell V: its Health and Energy limits shrink too."""
+    V.Mass = V.Mass - d
+    if V.Life > V.Mass:
+        V.Life = V.Mass
+    cap = np.int64(V.Mass) * P.BIOStoreEn
+    if V.Energy > cap:
+        V.Energy = cap
 
 
 # --- Iteration (Delphi: LifeThreads.pas:80-2208) -------------------------------------
@@ -584,15 +638,6 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
 
     buf = np.zeros(1, BioMass.dtype)  # Pascal local `Bio` (a copy of the cell)
     Sensor = np.zeros(5, np.bool_)
-
-    # Pascal locals that may be read before being assigned for the current cell.
-    likepos = 1
-    pos = 0
-    BaseEnrg = 0
-    DefCO = 0
-    DefO = 0
-    DefBioD = 0
-    Childs = 0
 
     for ii in range(x1, x2 + 1):
         for zz in range(y1, y2 + 1):
@@ -635,9 +680,9 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                 MinTemp -= 10
             if DNA_HaveAdultModule(Bio, 17):
                 MinTemp -= 5
-            d3 = Bio.DNA[3]
+            d3 = Bio.DNA[3]  # 0: -6, 5: +4 (user decision, 2026-10-01; was -5, +3)
             if d3 == 0:
-                MinTemp -= 5
+                MinTemp -= 6
             elif d3 == 1:
                 MinTemp -= 2
             elif d3 == 3:
@@ -645,7 +690,7 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
             elif d3 == 4:
                 MinTemp += 2
             elif d3 == 5:
-                MinTemp += 3
+                MinTemp += 4
 
             # health
             Bio.Life += 1
@@ -711,7 +756,7 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                 DefO = P.BioDef
                 DefBioD = 200
                 Enrgy -= 12
-            elif d6 == 10:
+            else:  # 10, the largest value (DNAVar[6])
                 DefCO = 200
                 DefO = 200
                 DefBioD = 200
@@ -727,9 +772,11 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
             AdultPlus = DNA_HaveAlltimeModuleLong(Bio, 33, 38)
             if Memory:
                 tmp4 = u8(tmp4 + DNA_HaveAlltimeModuleLong(Bio, 59, 62))
+            # the discount of 33..38 needs adult modules: cells without them mature at any
+            # Mass, so they would not pay its extra mature Mass
             if tmp4 == 0:
                 if ModNum == 0 or AdultPlus == 0:
-                    EBorn = np.int64(P.BIOBirthEnergy)  # cells without modules never mature
+                    EBorn = np.int64(P.BIOBirthEnergy)
                 else:
                     EBorn = P.BIOBirthEnergy - pas_div(AdultPlus * P.BIOBirthEnergy, 10)
             else:
@@ -753,7 +800,7 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                 if ShockResist == 4:
                     Enrgy -= 8
 
-            likepos = _likepos(Bio.DNA[7], likepos)
+            likepos = _likepos(Bio.DNA[7])
 
             # movement discount: 1 Energy per iteration less than in Delphi, so 46 is free
             # (user decision, 2026-09-27)
@@ -800,7 +847,7 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
             elif food == 3:  # predator
                 if pas_random(3) == 0 or adult9:
                     pos = LookForNearLife(BioMass, x, y, likepos, napr, q)
-                    if 0 < pos < 5:
+                    if pos > 0:
                         ypos = GetY(y, pos)
                         xpos = GetX(x, pos)
                         V = BioMass[xpos, ypos]
@@ -823,7 +870,7 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                             NoFood = False
             elif food == 4:  # parasite
                 pos = LookForNearLife(BioMass, x, y, likepos, napr, q)
-                if 0 < pos < 5:
+                if pos > 0:
                     ypos = GetY(y, pos)
                     xpos = GetX(x, pos)
                     V = BioMass[xpos, ypos]
@@ -832,7 +879,7 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                     if zzz and DNA_IsPoison(V):
                         Bio.Life -= 3
                     if zzz:
-                        V.Mass = V.Mass - tmp + 1
+                        _lose_mass(P, V, tmp - 1)
                         Bio.Mass = Bio.Mass + tmp - 1
                         if adult9:
                             Enrgy += pas_round(P.BIOModEnergy * Mbz * 4)
@@ -865,7 +912,7 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                     NoFood = False
             elif food == 6:  # small predator
                 pos = LookForNearLife(BioMass, x, y, likepos, napr, q)
-                if 0 < pos < 5:
+                if pos > 0:
                     ypos = GetY(y, pos)
                     xpos = GetX(x, pos)
                     V = BioMass[xpos, ypos]
@@ -934,34 +981,38 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                     Shock = -6
                     Enrgy -= 6
                 elif c13 == 9:
-                    if BIO_LifeIsLow(Bio) and Enrgy > 20:
+                    # the Energy it has, not only this iteration's income (user decision,
+                    # 2026-10-01; Delphi compared Enrgy, the income so far)
+                    if BIO_LifeIsLow(Bio) and Bio.Energy + Enrgy > 20:
                         Bio.Life = Bio.Mass
                         Enrgy -= 20
                 elif c13 == 10:
                     if BIO_LifeIsLow(Bio):
                         Bio.Life += 1
                         Enrgy -= 5
+                # 11..13 add to the discount of all-time 46..50, as 16 does (user decision,
+                # 2026-10-01; Delphi replaced it)
                 elif c13 == 11:
-                    MoveDiscount = 5
+                    MoveDiscount += 5
                     Enrgy -= 1
                 elif c13 == 12:
-                    MoveDiscount = 10
+                    MoveDiscount += 10
                     Enrgy -= 2
                 elif c13 == 13:
                     DefCO = u8(DefCO + 5)
                     DefO = u8(DefO + 5)
                     DefBioD = u8(DefBioD + 5)
-                    MoveDiscount = 3
+                    MoveDiscount += 3
                     Shock = -2
                     Enrgy -= 10
                 # 14: free mass maintenance (BIO_MassUpkeep). Not in Delphi, whose child
                 # modules end at 13 (user decision, 2026-09-28).
                 # 15, 16: the family around helps the young (user decision, 2026-09-29).
                 elif c13 == 15:  # collective defence: -2 Shock per kin neighbour
-                    pos = BioCollectCount(BioMass, x, y, Bio.DNA[1])
+                    pos = BioNearCountRelated(BioMass, x, y, Bio.DNA[1])
                     Shock -= pos * 2
                 elif c13 == 16:  # collective move: the move costs 3 less per kin neighbour
-                    pos = BioCollectCount(BioMass, x, y, Bio.DNA[1])
+                    pos = BioNearCountRelated(BioMass, x, y, Bio.DNA[1])
                     MoveDiscount = MoveDiscount + pos * 3
                 # 17: hibernation (user decision, 2026-09-30). With no food it survives with
                 # 1 Health for 5 Energy, but only until old age: LifeCount (before this
@@ -998,15 +1049,9 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                     elif modn == 7:
                         DAge += 3
                         Enrgy += P.BIOModEnergy
-                    elif modn == 8:
-                        if Bio.LifeCount >= DAge and not NoFood:
-                            if Bio.LifeCount < 120:
-                                Enrgy -= P.BIOModEnergy * 3
-                            else:
-                                Enrgy = Enrgy - P.BIOModEnergy * 3 - Bio.LifeCount + 120
-                            DAge = Bio.LifeCount + 1
+                    # 8: after the loop
                     # 9: predator bonus
-                    elif modn == 10:  # min temperature -8 (immediately), max +15
+                    elif modn == 10:  # min temperature -10 from birth (above); Shock above 15
                         if ETemp > 15:
                             Shock += pas_round(ETemp - 15)
                     # 11: extra feeding bonus
@@ -1025,7 +1070,7 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                         if (EnvCO[x, y] > DefBioAct - 2 and EnvO[x, y] > DefBioAct - 2
                                 and EnvBI[x, y] > DefBioAct - 2):
                             Enrgy += P.BIOModEnergy * 5
-                    elif modn == 17:  # cold bonus: min temperature -4 (immediately), max +10
+                    elif modn == 17:  # cold: min temperature -5 from birth (above); Shock above 10
                         if Bio.DNA[3] < 4:
                             if ETemp > 10:
                                 Shock += pas_round(ETemp - 10) * 2
@@ -1041,7 +1086,7 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                     elif modn == 19:  # energy poison
                         if pas_random(2) == 0:
                             pos = LookForNearLife(BioMass, x, y, likepos, napr, q)
-                            if 0 < pos < 5:
+                            if pos > 0:
                                 ypos = GetY(y, pos)
                                 xpos = GetX(x, pos)
                                 V = BioMass[xpos, ypos]
@@ -1058,7 +1103,7 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                     elif modn == 20:  # strong poison
                         if pas_random(2) == 0:
                             pos = LookForNearLife(BioMass, x, y, likepos, napr, q)
-                            if 0 < pos < 5:
+                            if pos > 0:
                                 ypos = GetY(y, pos)
                                 xpos = GetX(x, pos)
                                 V = BioMass[xpos, ypos]
@@ -1067,10 +1112,10 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                                     zzz = (not FLAGS_GetIsNew(V)) and not DNA_IsAntiPoison(V)
                                 if zzz:
                                     Shock += 3
-                                    V.Life = V.Life - 3
                                     FLAGS_SetAttack(V, True)
                                     Bio.Actions = 40 + pos
                                     V.Actions = 53
+                                    _wound(EnvO, EnvCO, EnvBI, V, xpos, ypos, 3)
                     elif modn == 21:
                         if EnvCO[x, y] >= DefBioAct:
                             EnvCO[x, y] -= 1
@@ -1114,16 +1159,16 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                     elif modn == 32:
                         if not NoFood:
                             pos = LookForNearLife(BioMass, x, y, likepos, napr, q)
-                            if 0 < pos < 5:
+                            if pos > 0:
                                 ypos = GetY(y, pos)
                                 xpos = GetX(x, pos)
                                 V = BioMass[xpos, ypos]
                                 if DNA_IsKin(V, Bio.DNA[1]):
-                                    V.Energy = V.Energy + P.BIOModEnergy * 5
+                                    _give_energy(P, V, P.BIOModEnergy * 5)
                                 Enrgy -= P.BIOModEnergy
                     elif modn == 33:
                         pos = LookForNearLife(BioMass, x, y, likepos, napr, q)
-                        if 0 < pos < 5:
+                        if pos > 0:
                             ypos = GetY(y, pos)
                             xpos = GetX(x, pos)
                             V = BioMass[xpos, ypos]
@@ -1133,7 +1178,7 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                     elif modn == 35:  # killer
                         if (not NoFood) and Enrgy > 20 and pas_random(2) == 0:
                             pos = LookForNearLife(BioMass, x, y, likepos, napr, q)
-                            if 0 < pos < 5:
+                            if pos > 0:
                                 ypos = GetY(y, pos)
                                 xpos = GetX(x, pos)
                                 V = BioMass[xpos, ypos]
@@ -1145,6 +1190,7 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                                     Enrgy -= 20
                                     Enrgy -= V.Life * 3
                                     Enrgy -= V.Mass * 3
+                                    FLAGS_SetAttack(V, True)
                                     BIO_EraseCellMassToEnv(EnvO, EnvCO, EnvBI, V.Mass, xpos, ypos)
                                     BIO_EraseCell(V)
                                     Bio.Actions = 40 + pos
@@ -1154,15 +1200,15 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                         if pos == 0:
                             Enrgy += P.BIOModEnergy * 10
                     elif modn == 37:  # collective energy
-                        pos = BioCollectCount(BioMass, x, y, Bio.DNA[1])
+                        pos = BioNearCountRelated(BioMass, x, y, Bio.DNA[1])
                         if pos > 0:
                             Enrgy += P.BIOModEnergy * pos
                     elif modn == 38:
-                        pos = BioCollectCount(BioMass, x, y, Bio.DNA[1])
+                        pos = BioNearCountRelated(BioMass, x, y, Bio.DNA[1])
                         if pos > 0:
                             Bio.Life = Bio.Life + pos
                     elif modn == 39:
-                        pos = BioCollectCount(BioMass, x, y, Bio.DNA[1])
+                        pos = BioNearCountRelated(BioMass, x, y, Bio.DNA[1])
                         if pos > 0:
                             EBorn = EBorn - pas_div(EBorn, 10) * pos
                     elif modn == 40:  # pulls CO from a neighbour when hungry
@@ -1176,7 +1222,7 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                                 EnvCO[x, y] += tmp3
                     # 41: free movement
                     elif modn == 42:
-                        pos = BioCollectCount(BioMass, x, y, Bio.DNA[1])
+                        pos = BioNearCountRelated(BioMass, x, y, Bio.DNA[1])
                         if pos == 0:
                             Enrgy -= P.BIOModEnergy
                         if pos == 1:
@@ -1199,18 +1245,20 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                             Enrgy -= P.BIOVirusEnergyDec
                             if not NoFood:
                                 pos = LookForNearLife(BioMass, x, y, likepos, napr, q)
-                                if 0 < pos < 5:
+                                if pos > 0:
                                     ypos = GetY(y, pos)
                                     xpos = GetX(x, pos)
                                     V = BioMass[xpos, ypos]
+                                    # already a prion in either gene (Delphi looked at gene
+                                    # 14 only; user decision, 2026-10-01)
                                     zzz = ((not FLAGS_GetIsNew(V)) and not DNA_IsAntiVirus(V)
-                                           and V.DNA[14] != 46)
+                                           and not DNA_HaveAdultModule(V, 46))
                                     if zzz and DNA_CheckAdultModule(V, 66):
-                                        V.Life = V.Life - 1
                                         FLAGS_SetAttack(V, True)
                                         Bio.Life = Bio.Life - 5
                                         zzz = False
                                         Bio.Actions = pos + 20
+                                        _wound(EnvO, EnvCO, EnvBI, V, xpos, ypos, 1)
                                     if zzz and DNA_CheckAdultModule(V, 34) and V.Energy > 10:
                                         V.Energy = V.Energy - 10
                                         FLAGS_SetAttack(V, True)
@@ -1220,14 +1268,14 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                                     if zzz:
                                         V.DNA[14] = 46
                                         Enrgy -= 50
-                                        V.Life -= 5
                                         FLAGS_SetAttack(V, True)
                                         FLAGS_SetIsNew(V, True)
                                         Bio.Actions = pos + 20
+                                        _wound(EnvO, EnvCO, EnvBI, V, xpos, ypos, 5)
                     # 47: newborn bonus
                     elif modn == 48:  # energy vampire
                         pos = LookForNearLife(BioMass, x, y, likepos, napr, q)
-                        if 0 < pos < 5:
+                        if pos > 0:
                             ypos = GetY(y, pos)
                             xpos = GetX(x, pos)
                             V = BioMass[xpos, ypos]
@@ -1267,7 +1315,7 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                             Enrgy -= 3
                     elif modn == 55:  # scavenger
                         pos = LookForNearLife(BioMass, x, y, likepos, napr, q)
-                        if 0 < pos < 5:
+                        if pos > 0:
                             ypos = GetY(y, pos)
                             xpos = GetX(x, pos)
                             V = BioMass[xpos, ypos]
@@ -1277,12 +1325,13 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                                     Bio.Life -= V.Mass * 2
                                 Enrgy += pas_div(V.Mass * P.BIOEX, 3) * 2
                                 Bio.Mass += V.Mass
+                                FLAGS_SetAttack(V, True)
                                 BIO_EraseCell(V)
                                 Bio.Actions = 10 + pos
                                 V.Actions = 55
                     elif modn == 56:  # scavenger -> BIOD
                         pos = LookForNearLife(BioMass, x, y, likepos, napr, q)
-                        if 0 < pos < 5:
+                        if pos > 0:
                             ypos = GetY(y, pos)
                             xpos = GetX(x, pos)
                             V = BioMass[xpos, ypos]
@@ -1291,13 +1340,14 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                                 if DNA_IsPoison(V):  # (user decision, 2026-09-30)
                                     Bio.Life -= V.Mass * 2
                                 Enrgy += pas_div(V.Mass * P.BIOEX, 2)
+                                FLAGS_SetAttack(V, True)
                                 BIO_EraseCellMassToEnv(EnvO, EnvCO, EnvBI, V.Mass, xpos, ypos)
                                 BIO_EraseCell(V)
                                 Bio.Actions = 10 + pos
                                 V.Actions = 55
                     elif modn == 57:  # parasite
                         pos = LookForNearLife(BioMass, x, y, likepos, napr, q)
-                        if 0 < pos < 5:
+                        if pos > 0:
                             ypos = GetY(y, pos)
                             xpos = GetX(x, pos)
                             V = BioMass[xpos, ypos]
@@ -1306,7 +1356,7 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                             if zzz and DNA_IsPoison(V):
                                 Bio.Life -= 3
                             if zzz:
-                                V.Mass = V.Mass - 1
+                                _lose_mass(P, V, 1)
                                 Bio.Mass = Bio.Mass + 1
                                 Enrgy += pas_div(P.BIOEX, 3) * 2
                                 FLAGS_SetAttack(V, True)
@@ -1322,6 +1372,7 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                                     V = BioMass[xpos, ypos]
                                     if ((not V.free) and (not FLAGS_GetIsNew(V))
                                             and not DNA_IsAntiPoison(V)):
+                                        FLAGS_SetAttack(V, True)
                                         BIO_EraseCellMassToEnv(EnvO, EnvCO, EnvBI, V.Mass, xpos, ypos)
                                         BIO_EraseCell(V)
                                         V.Actions = 55
@@ -1333,7 +1384,7 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                             if pos > 0:
                                 ypos = GetY(y, pos)
                                 xpos = GetX(x, pos)
-                                BioMass[xpos, ypos].Energy = BioMass[xpos, ypos].Energy + P.BIOModEnergy * 4
+                                _give_energy(P, BioMass[xpos, ypos], P.BIOModEnergy * 4)
                                 Enrgy -= P.BIOModEnergy
                     elif modn == 64:  # collective: give energy (memory)
                         if Memory:
@@ -1341,7 +1392,7 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                             if pos > 0:
                                 ypos = GetY(y, pos)
                                 xpos = GetX(x, pos)
-                                BioMass[xpos, ypos].Energy = BioMass[xpos, ypos].Energy + P.BIOModEnergy * 4
+                                _give_energy(P, BioMass[xpos, ypos], P.BIOModEnergy * 4)
                                 Enrgy -= P.BIOModEnergy
                     elif modn == 65:
                         if NoFood:
@@ -1356,23 +1407,32 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                         if pos == 0:
                             EBorn = pas_div(EBorn, 2)
                     elif modn == 70:  # collective defence: -2 Shock per kin neighbour
-                        pos = BioCollectCount(BioMass, x, y, Bio.DNA[1])
+                        pos = BioNearCountRelated(BioMass, x, y, Bio.DNA[1])
                         Shock -= pos * 2
                     elif modn == 71:  # collective active defence: bites a stranger
-                        pos2 = BioCollectCount(BioMass, x, y, Bio.DNA[1])
+                        pos2 = BioNearCountRelated(BioMass, x, y, Bio.DNA[1])
                         if pos2 > 0:
                             pos = LookForNearLife(BioMass, x, y, likepos, napr, q)
-                            if 0 < pos < 5:
+                            if pos > 0:
                                 ypos = GetY(y, pos)
                                 xpos = GetX(x, pos)
                                 V = BioMass[xpos, ypos]
                                 if ((not FLAGS_GetIsNew(V)) and not DNA_IsKin(V, Bio.DNA[1])
                                         and not DNA_IsAntiPoison(V)):
                                     Shock += 4 - pos2
-                                    V.Life = V.Life - pos2
                                     FLAGS_SetAttack(V, True)
                                     Bio.Actions = 40 + pos
                                     V.Actions = 53
+                                    _wound(EnvO, EnvCO, EnvBI, V, xpos, ypos, pos2)
+                # 8: infinite lifetime for Energy. After the loop, so it extends the lifetime
+                # the other gene has changed, whichever gene holds it (user decision,
+                # 2026-10-01; before, 8 in gene 14 ran before the module in gene 15)
+                if DNA_HaveAdultModule(Bio, 8) and Bio.LifeCount >= DAge and not NoFood:
+                    if Bio.LifeCount < 120:
+                        Enrgy -= P.BIOModEnergy * 3
+                    else:
+                        Enrgy = Enrgy - P.BIOModEnergy * 3 - Bio.LifeCount + 120
+                    DAge = Bio.LifeCount + 1
             # Actions is only drawn: an attack of an adult module does not hide the food's
             # attack in the zoom (user decision, 2026-09-29)
             if 1 <= FoodAct <= 4 or 11 <= FoodAct <= 14:
@@ -1424,8 +1484,15 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
             for j in range(1, 5):
                 code = Bio.DNA[20 + j]
                 if code > 0:
-                    Sensor[j] = _sensor(code, Bio, P, BioMass, EnvO, EnvCO, EnvBI, x, y, ESun, ETemp,
-                                        likepos, NoFood, Shock, DAge, isAttacked, Mature, MsgRcvd, Memory)
+                    if code <= 100:
+                        Sensor[j] = _sensor_inner(code, Bio, P, NoFood, Shock, DAge, isAttacked, Mature,
+                                                  MsgRcvd, Memory)
+                    elif code <= 168:
+                        Sensor[j] = _sensor_env(code, EnvCO[x, y], EnvO[x, y], EnvBI[x, y], ESun, ETemp)
+                    elif code <= 190:
+                        Sensor[j] = _sensor_look(code, BioMass, EnvO, EnvCO, EnvBI, x, y, likepos)
+                    else:
+                        Sensor[j] = _sensor_vision(code, Bio, BioMass, x, y)
                     if not FreeSensors:
                         if 1 <= code <= 100:
                             Bio.Energy -= 1
@@ -1437,8 +1504,9 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
             # --- reproduction 2.0 ---
             # 0-3 gemmation (0 simple, 1 sexual, 2 extra mass, 3 extra energy)
             # 4-8 fission (4 50/50, 5 60/40, 6 70/30, 7 80/20, 8 extra mass)
-            # 9 gemmation or fission, 10 virus, 11 conditional gemmation, 12 conditional fission
-            if (not dead) and (not FLAGS_GetIsNew(Bio)) and Bio.Mass > 2:
+            # 9 gemmation or fission, 10 virus, 11 conditional gemmation, 12 conditional fission,
+            # 13 gemmation if Memory, 14 fission if Memory
+            if Bio.Mass > 2:
                 # virus
                 if Bio.DNA[4] == 10 and P.isViruses and Bio.Energy > 10 and Bio.Life > 1:
                     pos = LookForNearLife(BioMass, x, y, likepos, napr, q)
@@ -1451,10 +1519,10 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                         if zzz and DNA_CheckAdultModule(V, 66):
                             zzz = False
                             dead = True
-                            V.Life = V.Life - 3
                             FLAGS_SetAttack(V, True)
                             Bio.Actions = pos + 20
                             V.Actions = 51
+                            _wound(EnvO, EnvCO, EnvBI, V, xpos, ypos, 3)
                         if zzz and DNA_CheckAdultModule(V, 34) and V.Energy > 20:
                             V.Energy = V.Energy - 20
                             FLAGS_SetAttack(V, True)
@@ -1467,15 +1535,16 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                         if zzz and V.Life == V.Mass:
                             zzz = pas_random(2) == 0
                             if not zzz:
-                                V.Life -= 1
                                 Bio.Life -= 1
                                 FLAGS_SetAttack(V, True)
                                 Bio.Actions = pos + 20
                                 V.Actions = 51
+                                _wound(EnvO, EnvCO, EnvBI, V, xpos, ypos, 1)
 
                         # Delphi bug #8 (fixed): Delphi infected the victim even when zzz was
                         # False (protected, fought off or already a virus).
                         if zzz and pas_random(100) < P.BIOVirusVictimDeathChance:
+                            FLAGS_SetAttack(V, True)
                             BIO_EraseCellMassToEnv(EnvO, EnvCO, EnvBI, V.Mass, xpos, ypos)
                             BIO_EraseCell(V)
                             V.Actions = 55
@@ -1489,7 +1558,6 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                             FLAGS_SetIsNew(V, True)
                             FLAGS_SetAttack(V, False)
                             V.Actions = 52
-                            V.Life -= P.BIOVirusVictimLifeDec
                             V.Energy = pas_div(V.Energy, 2)
                             # write own DNA except food type
                             zzz = False
@@ -1507,11 +1575,11 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                             if zzz:
                                 V.EvoTree += 1
                             V.DNA[1] = BIO_SetCommonDNA(V)
+                            _wound(EnvO, EnvCO, EnvBI, V, xpos, ypos, P.BIOVirusVictimLifeDec)
 
                 if (Bio.DNA[4] != 10 and Mature and Bio.Energy >= EBorn
                         and _food_type_on(P, Bio.DNA[2]) and not BIO_LifeIsLow(Bio)):
                     d4 = Bio.DNA[4]
-                    Childs = 1 if d4 < 4 else 2
                     if d4 <= 3:
                         Childs = 1
                     elif d4 <= 8:
@@ -1524,15 +1592,18 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                         Childs = 2 if Sensor[2] else 0
                     elif d4 == 13:
                         Childs = 1 if Memory else 0
-                    elif d4 == 14:
+                    else:  # 14, the largest value (DNAVar[4]); 10 is the virus above
                         Childs = 2 if Memory else 0
 
+                    # with the first child the parent keeps 2/3 of its Energy; half of that
+                    # is the base of the children's Energy and of its own
+                    BaseEnrg = pas_div(pas_div(2 * Bio.Energy, 3), 2)
+                    mut = _mutation_rate(P, Bio)
                     for j in range(1, Childs + 1):
                         pos = LookForNearFree(BioMass, x, y, likepos, napr, q)
                         if pos > 0:
                             if j == 1:
                                 Bio.Energy = pas_div(2 * Bio.Energy, 3)
-                                BaseEnrg = pas_div(Bio.Energy, 2)
 
                             xpos = GetX(x, pos)
                             ypos = GetY(y, pos)
@@ -1564,7 +1635,10 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                                 C.Life = 1
                                 C.Mass = 1
 
-                            if (d4 == 2 or d4 == 8) and Bio.Mass > 1 and BaseEnrg > 20:
+                            # 2, 8: +1 Mass to the child for 20 of its Energy, paid only with
+                            # the Mass (user decision, 2026-10-01; Delphi took the 20 always)
+                            ExtraMass = (d4 == 2 or d4 == 8) and Bio.Mass > 1 and BaseEnrg > 20
+                            if ExtraMass:
                                 Bio.Mass -= 1
                                 Bio.Life -= 1
                                 C.Mass += 1
@@ -1572,26 +1646,21 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
 
                             C.EvoTree = Bio.EvoTree
 
-                            # initial energy
-                            if d4 == 0 or d4 == 1 or d4 == 4 or d4 == 9 or (11 <= d4 <= 14):
-                                C.Energy = BaseEnrg
-                                Bio.Energy = BaseEnrg
-                            elif d4 == 2 or d4 == 8:
-                                C.Energy = BaseEnrg - 20
-                                Bio.Energy = BaseEnrg
-                            elif d4 == 3:
-                                if BaseEnrg > 20:
-                                    C.Energy = BaseEnrg + 15
-                                    Bio.Energy = BaseEnrg - 20
-                                else:
-                                    C.Energy = BaseEnrg
-                                    Bio.Energy = BaseEnrg
-                            elif d4 == 5:
+                            # initial energy. A parent that divides dies, so only gemmation
+                            # sets the parent's own.
+                            if d4 == 5:
                                 C.Energy = pas_div(3 * Bio.Energy, 5) if j == 1 else pas_div(2 * Bio.Energy, 5)
                             elif d4 == 6:
                                 C.Energy = pas_div(7 * Bio.Energy, 10) if j == 1 else pas_div(3 * Bio.Energy, 10)
                             elif d4 == 7:
                                 C.Energy = pas_div(4 * Bio.Energy, 5) if j == 1 else pas_div(1 * Bio.Energy, 5)
+                            elif d4 == 3 and BaseEnrg > 20:
+                                C.Energy = BaseEnrg + 15
+                                Bio.Energy = BaseEnrg - 20
+                            else:
+                                C.Energy = BaseEnrg - 20 if ExtraMass else BaseEnrg
+                                if Childs == 1:
+                                    Bio.Energy = BaseEnrg
 
                             if Childs == 1:
                                 Bio.Actions = 30 + pos
@@ -1601,8 +1670,6 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
 
                             if DNA_HaveAdultModule(Bio, 47):
                                 C.Energy = C.Energy + P.BIOModEnergy * 5 + 10
-
-                            mut = _mutation_rate(P, Bio)
 
                             # replication
                             if d4 != 1:
@@ -1685,9 +1752,7 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
             # --- movement ---
             Bio.NextMovie = 0
             if (MISC_Left4Bits(Bio.DNA[17]) > 0 and Bio.Life > 1 and not dead
-                    and (not FLAGS_GetIsNew(Bio))
                     and Bio.Energy > P.BIOMoveEn - MoveDiscount + 10):
-                pos = 0
                 c = MISC_Left4Bits(Bio.DNA[17])
                 zzz = _condition(1 if c >= 12 else c, Sensor, Memory, MsgRcvd,
                                  Bio.DNA[10], Bio.DNA[11], NoFood, isAttacked)
@@ -1744,21 +1809,19 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                     Bio.Energy -= 1
 
             # --- emergency module: keep alive or die ---
-            if not dead:
-                e12 = Bio.DNA[12]
-                # decisions have no side effects, so evaluating both up front is safe
-                decA = BIO_DecisionA(Sensor[1], Sensor[2], Sensor[3], Sensor[4], Memory, MsgRcvd > 0, Bio.DNA[10])
-                decB = BIO_DecisionB(Sensor[1], Sensor[2], Sensor[3], Sensor[4], Memory, MsgRcvd > 0, Bio.DNA[11])
+            e12 = Bio.DNA[12]
+            if (not dead) and e12 > 0:
+                # the condition of 1..3, 4..6 and 13..15 by the place in the group: Sensor 3,
+                # Decision 1, Decision 2 (as 7, 11, 12 for death)
                 if 1 <= e12 <= 3:  # shed mass
-                    trig = Sensor[3] if e12 == 1 else (decA if e12 == 2 else decB)
-                    if trig and Bio.Mass > P.BIOMatureAge:
+                    if (_emergency_condition(e12 - 1, Sensor, Memory, MsgRcvd, Bio.DNA[10], Bio.DNA[11])
+                            and Bio.Mass > P.BIOMatureAge):
                         Bio.Mass -= 1
                         Bio.Life -= 1
                         Bio.Energy = Bio.Energy + pas_div(P.BIOEX, 3)
                         EnvBI[x, y] += 1
                 elif 4 <= e12 <= 6:  # energy for health
-                    trig = Sensor[3] if e12 == 4 else (decA if e12 == 5 else decB)
-                    if trig:
+                    if _emergency_condition(e12 - 4, Sensor, Memory, MsgRcvd, Bio.DNA[10], Bio.DNA[11]):
                         Bio.Life -= 1
                         Bio.Energy = Bio.Energy + 4
                 elif e12 == 7:  # death
@@ -1773,15 +1836,13 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                 elif e12 == 10:
                     if Memory:
                         dead = True
-                elif e12 == 11:
-                    if decA:
+                elif e12 <= 12:  # 11, 12
+                    if _emergency_condition(e12 - 10, Sensor, Memory, MsgRcvd, Bio.DNA[10], Bio.DNA[11]):
                         dead = True
-                elif e12 == 12:
-                    if decB:
-                        dead = True
-                elif 13 <= e12 <= 15:  # full recovery
-                    trig = Sensor[3] if e12 == 13 else (decA if e12 == 14 else decB)
-                    if trig and Bio.Mass < 30:
+                else:  # 13..15: full recovery, if it has the Energy for it (user decision,
+                    # 2026-10-01: before, the debt was paid in Health below)
+                    if (_emergency_condition(e12 - 13, Sensor, Memory, MsgRcvd, Bio.DNA[10], Bio.DNA[11])
+                            and Bio.Mass < 30 and Bio.Energy >= 25 + Bio.Mass):
                         Bio.Life = Bio.Mass
                         Bio.Energy = Bio.Energy - (25 + Bio.Mass)
 
@@ -1828,36 +1889,38 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
 
                 Bio.Energy -= 1
 
-            # --- negative energy ---
-            if Mature and Bio.Energy < 0 and Bio.Energy > -20 and DNA_HaveAdultModule(Bio, 4):
-                Bio.Energy = 0
-            if Bio.Energy < 0:
-                if Bio.Energy > -100:
-                    Bio.Life = Bio.Life + pas_div(Bio.Energy, 3) - 1
-                else:
-                    Bio.Life = Bio.Life + pas_div(Bio.Energy, 2) - 1
-                Bio.Energy = 0
+            # the limits below are for the living: a dead cell is erased with them unread
+            if not dead:
+                # --- negative energy ---
+                if Mature and Bio.Energy < 0 and Bio.Energy > -20 and DNA_HaveAdultModule(Bio, 4):
+                    Bio.Energy = 0
+                if Bio.Energy < 0:
+                    if Bio.Energy > -100:
+                        Bio.Life = Bio.Life + pas_div(Bio.Energy, 3) - 1
+                    else:
+                        Bio.Life = Bio.Life + pas_div(Bio.Energy, 2) - 1
+                    Bio.Energy = 0
 
-            # energy storage limit
-            if Bio.Energy > Bio.Mass * P.BIOStoreEn:
-                Bio.Energy = Bio.Mass * P.BIOStoreEn
+                # energy storage limit
+                if Bio.Energy > Bio.Mass * P.BIOStoreEn:
+                    Bio.Energy = Bio.Mass * P.BIOStoreEn
 
-            # health limit
-            if Bio.Life > Bio.Mass:
-                Bio.Life = Bio.Mass
-            if Bio.DNA[2] == 99:
-                Bio.Life = Bio.Life + 3
+                # health limit
+                if Bio.Life > Bio.Mass:
+                    Bio.Life = Bio.Mass
+                if Bio.DNA[2] == 99:
+                    Bio.Life = Bio.Life + 3
 
-            # fatal limits
-            if Bio.Mass > 100:
-                Bio.Life = Bio.Life - 4
-            if Bio.LifeCount > 500:
-                Bio.Life = Bio.Life - 4
+                # fatal limits
+                if Bio.Mass > 100:
+                    Bio.Life = Bio.Life - 4
+                if Bio.LifeCount > 500:
+                    Bio.Life = Bio.Life - 4
 
-            if Hibernate and Bio.Life < 1:  # child 17 (user decision, 2026-09-30)
-                Bio.Life = 1
-            if Bio.Life <= 0:
-                dead = True
+                if Hibernate and Bio.Life < 1:  # child 17 (user decision, 2026-09-30)
+                    Bio.Life = 1
+                if Bio.Life <= 0:
+                    dead = True
 
             if dead:
                 BIO_EraseCellMassToEnv(EnvO, EnvCO, EnvBI, Bio.Mass, x, y)
@@ -1893,7 +1956,10 @@ def LifeMove(BioMass, envp, x1, y1, x2, y2, turn_m):
             i = ii if turn_m < 3 else x2 - ii + x1
             z = zz if (turn_m == 2 or turn_m == 4) else y2 - zz + y1
 
-            if BioMass[i, z].free:
+            # The high nibble of NextMovie marks a cell that has moved this turn. Moved ahead
+            # of the scan, it is met again here: it has sent its message and moved already.
+            # Until 2026-10-01 it sent its message a second time (user decision).
+            if BioMass[i, z].free or BioMass[i, z].NextMovie >= 0xF0:
                 continue
 
             msg = MSG_GetMessageOut(BioMass[i, z])
@@ -1903,23 +1969,21 @@ def LifeMove(BioMass, envp, x1, y1, x2, y2, turn_m):
                 _pass_message(BioMass, i, z, i - 1, z, msg)
                 _pass_message(BioMass, i, z, i + 1, z, msg)
 
-            if BioMass[i, z].NextMovie < 5:
-                pos = np.int64(BioMass[i, z].NextMovie)
-                if P.Gravity > 0 and pas_random(P.Gravity) == 0:
-                    pos = 2
-                if pos > 0:
-                    y = GetY(z, pos)
-                    x = GetX(i, pos)
-                    if y > 0 and BioMass[x, y].free and not FLAGS_GetIsNew(BioMass[x, y]):
-                        BioMass[x, y] = BioMass[i, z]
-                        # high nibble marks "already moved this turn"
-                        BioMass[x, y].NextMovie = BioMass[x, y].NextMovie | 0xF0
-                        S = BioMass[i, z]
-                        FLAGS_SetFree(S, True)
-                        FLAGS_SetMemory(S, False)
-                        FLAGS_SetIsNew(S, False)
-                        S.Energy = 0
-                        S.Mass = 0
-                        S.Life = 0
-                        S.Messages = 0
-                        S.NextMovie = 0
+            pos = np.int64(BioMass[i, z].NextMovie)
+            if P.Gravity > 0 and pas_random(P.Gravity) == 0:
+                pos = 2
+            if pos > 0:
+                y = GetY(z, pos)
+                x = GetX(i, pos)
+                if y > 0 and BioMass[x, y].free and not FLAGS_GetIsNew(BioMass[x, y]):
+                    BioMass[x, y] = BioMass[i, z]
+                    BioMass[x, y].NextMovie = BioMass[x, y].NextMovie | 0xF0  # moved
+                    S = BioMass[i, z]
+                    FLAGS_SetFree(S, True)
+                    FLAGS_SetMemory(S, False)
+                    FLAGS_SetIsNew(S, False)
+                    S.Energy = 0
+                    S.Mass = 0
+                    S.Life = 0
+                    S.Messages = 0
+                    S.NextMovie = 0

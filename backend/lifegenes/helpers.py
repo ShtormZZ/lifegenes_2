@@ -83,7 +83,7 @@ def FLAGS_SetMemory(B, status):
 
 # --- coordinates ------------------------------------------------------------------
 # pos: 1 up, 2 down, 3 left, 4 right. X wraps around (torus); Y does not: stepping
-# off the top or bottom yields 0, which callers reject with TestXY.
+# off the top or bottom yields 0, which callers reject (y < 1).
 
 @njit(**_JIT)
 def GetX(x, pos):

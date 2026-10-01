@@ -164,12 +164,14 @@ svg { width: 18px; height: 18px; flex: none; }
   position: relative; flex: 0 0 auto; width: calc(var(--zoom-w) * var(--zoom-cell)); max-width: 100%;
   border-radius: 8px; overflow: hidden; background: #000;
 }
-#zoom { position: absolute; inset: 0; display: block; width: 100%; height: 100%; cursor: cell; }
+/* touch: the page does not scroll or zoom under a finger here, the zoom pans and pinches */
+#zoom { position: absolute; inset: 0; display: block; width: 100%; height: 100%; cursor: cell; touch-action: none; }
+/* no text selection or iOS callout on a long press (the right click of touch screens) */
+#world, #zoom, .zoom-box { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
 .zoom-head {
   position: absolute; top: 8px; right: 8px; display: flex; align-items: center; gap: 4px;
-  padding: 1px 1px 1px 10px; border-radius: 999px; background: rgb(0 0 0 / 65%);
+  padding: 1px; border-radius: 999px; background: rgb(0 0 0 / 65%);
 }
-.zoom-coords { color: #dfe3e8; font-size: 12px; font-variant-numeric: tabular-nums; pointer-events: none; }
 .zoom-head .btn { background: transparent; border-color: transparent; color: #fff; }
 .zoom-head .btn:hover { background: rgb(255 255 255 / 15%); }
 /* The zoom window over the world picture */
@@ -192,7 +194,7 @@ svg { width: 18px; height: 18px; flex: none; }
 body.zoom-full { overflow: hidden; }
 body.zoom-full .app { height: 100vh; height: 100dvh; min-height: 0; }
 body.zoom-full .layout { display: flex; align-items: stretch; flex: 1; min-height: 0; padding: 0; gap: 0; max-width: none; }
-body.zoom-full .side-panel,
+body.zoom-full:not(.has-cell) .side-panel,
 body.zoom-full .main-col > :not(.world-card),
 body.zoom-full .world-toolbar,
 body.zoom-full .world-frame { display: none; }
@@ -201,6 +203,16 @@ body.zoom-full .world-card { flex: 1; display: flex; min-height: 0; padding: 0; 
 body.zoom-full .world-body { flex: 1; min-height: 0; }
 body.zoom-full .zoom-panel { flex: 1; align-self: stretch; width: auto; max-width: none; aspect-ratio: auto; border-radius: 0; }
 body.zoom-full #zoom { cursor: grab; }
+/* the selected cell's Current Cell panel over the zoom, top right under the zoom buttons */
+body.zoom-full .layout { position: relative; }
+body.zoom-full.has-cell .side-panel {
+  position: absolute; z-index: 5; top: 46px; right: 8px; display: flex; flex-direction: column;
+  width: min(320px, calc(100% - 16px)); max-height: calc(100% - 54px);
+}
+body.zoom-full .side-panel .side-body { overflow: auto; min-height: 0; }
+@media (max-width: 600px) {
+  body.zoom-full.has-cell .side-panel { max-height: 55%; }
+}
 #zoom.panning { cursor: grabbing; }
 
 #world { display: block; width: 100%; height: auto; aspect-ratio: 729 / 422; image-rendering: pixelated; cursor: crosshair; }
@@ -263,8 +275,8 @@ body.zoom-full #zoom { cursor: grab; }
 }
 
 /* --- Global Info: stats pages + all graphs --- */
-.global-info { padding-bottom: 16px; }
-.global-info > .empty { padding: 16px 16px 0; }
+.global-info, .perf-info { padding-bottom: 16px; }
+.global-info > .empty, .perf-info > .empty { padding: 16px 16px 0; }
 .stats-meta { font-size: 12px; color: var(--muted); }
 .stats-list { list-style: none; margin: 0; padding: 8px 16px 0; columns: 300px; column-gap: 32px; }
 .stats-list:empty { display: none; }

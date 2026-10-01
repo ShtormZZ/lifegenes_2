@@ -452,10 +452,13 @@ _FOOD_TO = {0: "O", 1: "CO", 2: "CO", 5: "O"}
 _FOOD_ENERGY = {0: "BIOECO", 1: "BIOEO", 2: "BIOEB", 5: "BIOEB"}
 
 _REPRODUCTION = {
-    0: "Gemmation", 1: "Gemmation (syngenesis)", 2: "Gemmation (+1 mass, - 20 Energy to childs)",
+    # 2, 8: the 20 Energy only with the Mass (user decision, 2026-10-01)
+    0: "Gemmation", 1: "Gemmation (syngenesis)",
+    2: "Gemmation (the child gets +1 Mass for 20 of its Energy, if the parent can spare them)",
     3: "Gemmation (+15 Energy to childs)", 4: "Fission", 5: "Fission (60% energy to first child)",
     6: "Fission (70% energy to first child)", 7: "Fission (80% energy to first child)",
-    8: "Fission (+1 mass, - 20 Energy to childs)", 10: "Virus like",
+    8: "Fission (each child gets +1 Mass for 20 of its Energy, if the parent can spare them)",
+    10: "Virus like",
     13: "Gemmation if Memory=true", 14: "Fission if Memory=true",
 }
 
@@ -483,7 +486,7 @@ _CHILD = {
     3: "+5 CO chemical resistance (-2 Energy)", 4: "+5 O chemical resistance (-2 Energy)",
     5: "+5 BIOD chemical resistance (-3 Energy)", 6: "+10 CO,O,BIOD chemical resistance (-8 Energy)",
     7: "+3 to Shock absorption (-4 Energy)", 8: "+6 to Shock absorption (-6 Energy)",
-    9: "If poor health then cell restores full health (-20 Energy)",
+    9: "If poor health then cell restores full health (-20 Energy, if it has more)",  # 2026-10-01
     10: "If poor health then heals itself (+1 Health, -5 Energy)",
     # 11, 12: cheaper than all-time 46..50 (user decision, 2026-09-30; Delphi -2, -3 Energy)
     11: "Movement Energy discount (-5 Movement Energy, -1 Energy)",
@@ -551,8 +554,9 @@ def GetTxt(B, P, n, title=False):
             out = "Super Virus"
     elif n == 3:
         out = f"X{mbz:g} Max lifetime:{int(P['ConstDNAAge'][v])}"
-        out += {0: ", -5 Min temperature", 1: ", -2 Min temperature", 3: ", +1 Min temperature",
-                4: ", +2 Min temperature", 5: ", +3 Min temperature"}.get(v, "")
+        # 0: -6, 5: +4 (user decision, 2026-10-01; was -5, +3)
+        out += {0: ", -6 Min temperature", 1: ", -2 Min temperature", 3: ", +1 Min temperature",
+                4: ", +2 Min temperature", 5: ", +4 Min temperature"}.get(v, "")
     elif n == 4:
         s2 = GetSensorInfo(dna[22])
         # Delphi had 11/12 and 13/14 swapped: 11 and 13 give one child (gemmation)
@@ -594,7 +598,7 @@ def GetTxt(B, P, n, title=False):
             out = f"{cond[v]} then cell dies"
         elif v <= 15:
             out = (f"{cond[v]} and Mass<30 then restores full health (-25 Energy, additional -1 "
-                   "Energy per 1 Mass)")
+                   "Energy per 1 Mass; only if it has that Energy)")  # 2026-10-01
     elif n == 13:
         out = _CHILD.get(v, "")
     elif n == 17:
@@ -735,7 +739,7 @@ def cell_info_form(world, x, y):
         min_temp -= 10
     if DNA_HaveAdultModule(B, 17):
         min_temp -= 5
-    min_temp += {0: -5, 1: -2, 3: 1, 4: 2, 5: 3}.get(dna[3], 0)
+    min_temp += {0: -6, 1: -2, 3: 1, 4: 2, 5: 4}.get(dna[3], 0)
     if DNA_HaveAlltimeModule(B, 21):
         enrgy -= 5
     if DNA_HaveAlltimeModule(B, 22):

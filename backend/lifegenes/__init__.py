@@ -9,7 +9,7 @@ def _setup_numba_cache():
     """Key the Numba cache by a hash of all package sources.
 
     Numba's `cache=True` only notices changes to the file that defines a function, not to
-    the functions it calls, so e.g. simulation._iterate would keep running a stale
+    the functions it calls, so e.g. simulation._life would keep running a stale
     Iteration after life.py changes. A per-source-hash cache directory avoids that.
     Must run before numba is imported; an explicit NUMBA_CACHE_DIR wins.
     """

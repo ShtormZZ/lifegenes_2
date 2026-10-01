@@ -1,5 +1,7 @@
 import { api } from './api.js';
-import { GRAPHS, drawGraph, legendItems } from './graphs.js';
+import {
+  GRAPHS, PERF_PHASES, PERF_RENDER, drawGraph, drawPerf, drawPerfRender, legendItems,
+} from './graphs.js';
 import { CellsView } from './cells2.js';
 import { connectLive } from './ws.js';
 
@@ -130,6 +132,7 @@ function buildAdmin() {
   });
   $('actions').prepend(actions);
   document.body.classList.add('is-admin');
+  initPerf();
   if (lastStatus) renderStatus(lastStatus);
 }
 
@@ -287,23 +290,26 @@ function helloState() {
 // --- Global Info: statistics pages and all graphs ---------------------------------
 
 let stats = null;
-const graphCards = GRAPHS.map((graph, index) => {
+
+// A graph card in `grid`: a head with the title and a range, the canvas and a legend of
+// `items` ({label, color}) with a value each. `render(entry)` draws it, also on resizes.
+function makeGraphCard(grid, title, rangeTitle, items, render, fields = {}) {
   const card = document.createElement('div');
   card.className = 'graph-card';
   const head = document.createElement('div');
   head.className = 'graph-head';
-  const title = document.createElement('span');
-  title.className = 'graph-title';
-  title.textContent = graph.title;
+  const name = document.createElement('span');
+  name.className = 'graph-title';
+  name.textContent = title;
   const range = document.createElement('span');
   range.className = 'graph-range';
-  range.title = 'Minimum – maximum of the visible history';
-  head.append(title, range);
+  range.title = rangeTitle;
+  head.append(name, range);
   const canvas = document.createElement('canvas');
   const legend = document.createElement('div');
   legend.className = 'graph-legend';
   const legendRanges = [];
-  legend.append(...legendItems(index).map((item) => {
+  legend.append(...items.map((item) => {
     const span = document.createElement('span');
     const swatch = document.createElement('i');
     swatch.style.background = item.color;
@@ -313,16 +319,68 @@ const graphCards = GRAPHS.map((graph, index) => {
     return span;
   }));
   card.append(head, canvas, legend);
-  $('graph-grid').append(card);
-  const entry = { index, canvas, range, legendRanges };
-  new ResizeObserver(() => renderGraph(entry)).observe(canvas);
+  grid.append(card);
+  const entry = { ...fields, canvas, range, legendRanges };
+  new ResizeObserver(() => render(entry)).observe(canvas);
   return entry;
-});
+}
 
-function renderGraph(entry) {
-  const { caption, ranges } = drawGraph(entry.canvas, stats, entry.index);
+const graphCards = GRAPHS.map((graph, index) => makeGraphCard(
+  $('graph-grid'), graph.title, 'Minimum – maximum of the visible history', legendItems(index),
+  renderGraph, { index },
+));
+
+function showGraph(entry, { caption, ranges }) {
   entry.range.textContent = caption;
   entry.legendRanges.forEach((el, i) => { el.textContent = ranges?.[i] ?? ''; });
+}
+
+function renderGraph(entry) {
+  showGraph(entry, drawGraph(entry.canvas, stats, entry.index));
+}
+
+// --- admin: where the time of an iteration goes (GET /api/perf) ---------------------
+
+const PERF_POLL_MS = 3000;
+let perf = null;
+let perfCards = [];
+
+function renderPerfCard(entry) {
+  showGraph(entry, entry.draw(entry.canvas, perf));
+}
+
+function renderPerf() {
+  const n = perf?.ms.length ?? 0;
+  $('perf-empty').hidden = n > 0;
+  $('perf-meta').textContent = n ? `One point per ${perf.every} iterations` : '';
+  perfCards.forEach(renderPerfCard);
+}
+
+// Polled while the page is shown; the server answers with the history only when it has
+// a new point. A refused request (the sign-in ended) is left to the controls to report.
+async function pollPerf() {
+  if (!document.hidden) {
+    try {
+      const next = await api.perf(perf?.version);
+      if (next.ms) {
+        perf = next;
+        renderPerf();
+      }
+    } catch { /* retried on the next poll */ }
+  }
+  setTimeout(pollPerf, PERF_POLL_MS);
+}
+
+function initPerf() {
+  $('perf-card').hidden = false;
+  const grid = $('perf-grid');
+  perfCards = [
+    makeGraphCard(grid, 'Iteration time', 'The last point: ms per iteration and iterations per second',
+      PERF_PHASES, renderPerfCard, { draw: drawPerf }),
+    makeGraphCard(grid, 'Render thread', 'Minimum – maximum of ms per drawing of all world views',
+      PERF_RENDER, renderPerfCard, { draw: drawPerfRender }),
+  ];
+  pollPerf();
 }
 
 function formatChange(change) {
@@ -459,6 +517,55 @@ const viewSelect = $('view-mode');
 const zoomPanel = $('zoom-panel');
 const zoomBox = $('zoom-box');
 
+// Touch screens have no right button: a long press (a finger held still) stands for the
+// right click, a pinch for the mouse wheel. The hints name what the device has.
+const TOUCH = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+const RIGHT = TOUCH ? 'Long press' : 'Right click';
+const LONG_PRESS_MS = 500;
+const LONG_PRESS_SLOP = 10; // px a finger may move and still be held still
+let lastTouch = -Infinity;
+
+// Calls `handler({clientX, clientY, button: 2})` after a long press on `el` with a finger or
+// a pen. Returns a function that tells whether the last press on `el` was a long one, so
+// the tap that ends it can be ignored.
+function longPress(el, handler) {
+  let press = null;
+  let fired = false;
+  const cancel = () => {
+    if (press) clearTimeout(press.timer);
+    press = null;
+  };
+  el.addEventListener('pointerdown', (e) => {
+    fired = false;
+    cancel();
+    if (e.pointerType === 'mouse') return;
+    lastTouch = performance.now();
+    if (!e.isPrimary) return; // a second finger: a pinch, not a press
+    const point = { clientX: e.clientX, clientY: e.clientY, button: 2 };
+    press = {
+      x: e.clientX,
+      y: e.clientY,
+      timer: setTimeout(() => {
+        press = null;
+        fired = true;
+        handler(point);
+      }, LONG_PRESS_MS),
+    };
+  });
+  el.addEventListener('pointermove', (e) => {
+    if (press && Math.hypot(e.clientX - press.x, e.clientY - press.y) > LONG_PRESS_SLOP) cancel();
+  });
+  el.addEventListener('pointerup', (e) => {
+    if (e.pointerType !== 'mouse') lastTouch = performance.now();
+    cancel();
+  });
+  el.addEventListener('pointercancel', cancel);
+  return () => fired;
+}
+
+// Some browsers also send their own contextmenu for a long press: longPress() handles it.
+const touchContextMenu = () => performance.now() - lastTouch < 1500;
+
 function fillOptions(select, names) {
   select.replaceChildren(...names.map((name, i) => new Option(name, String(i))));
 }
@@ -487,7 +594,10 @@ function renderView(view) {
   zoomPanel.style.setProperty('--zoom-cell', `${ZOOM_CELL_CSS * (z.scale || 1)}px`);
   if (!z.open) zoomView.clear();
   if (!zoomDrag) placeZoomBox(z.x0, z.y0);
-  $('zoom-coords').textContent = z.open ? `${z.x0 + 1}…${z.x0 + z.w}, ${z.y0 + 1}…${z.y0 + z.h}` : '';
+  if (!zoomFull && z.open !== zoomWindowOpen) { // remembered for leaving full screen
+    zoomWindowOpen = z.open;
+    storageSet('zoomWindowOpen', String(z.open));
+  }
   if (z.open) zoomFullOpening = false;
   else if (zoomFull && !zoomFullOpening) { // full screen from the last visit: open the zoom
     zoomFullOpening = true;
@@ -555,7 +665,11 @@ new ResizeObserver(() => {
 // zoomed in. Fullscreen toggle in the top bar, the button in the zoom window, F; Esc
 // leaves it. Not in Delphi.
 let zoomFullOpening = false; // asked the server to open the zoom for it
+// Whether the zoom window beside the world picture is open: full screen opens the zoom,
+// leaving it closes the zoom again if the window was closed before.
+let zoomWindowOpen = storageGet('zoomWindowOpen') !== 'false';
 function setZoomFull(on) {
+  if (!on && zoomFull && !zoomWindowOpen && me?.view?.zoom.open) sendZoom({ open: false });
   zoomFull = on;
   document.body.classList.toggle('zoom-full', on);
   for (const btn of [$('zoom-full'), $('fullscreen-toggle')]) {
@@ -564,8 +678,8 @@ function setZoomFull(on) {
   }
   $('fullscreen-toggle').setAttribute('aria-pressed', String(on));
   zoomCanvas.title = on
-    ? 'Click a cell to inspect it · Drag: move · Wheel: cell size · Right click: centre here'
-    : 'Click a cell to inspect it · Drag: move · Right click: cells 2× larger / back';
+    ? `Click a cell to inspect it · Drag: move · Wheel or pinch: cell size · ${RIGHT}: centre here`
+    : `Click a cell to inspect it · Drag: move · ${RIGHT} or pinch: cells 2× larger / back`;
   if (on && me?.view && !me.view.zoom.open) sendZoom({ open: true });
   syncZoomSize();
 }
@@ -582,17 +696,23 @@ document.addEventListener('keydown', (e) => {
   e.preventDefault();
 });
 
-// Full screen: the wheel picks the cell size, keeping the cell under the pointer in place.
+// Full screen: the wheel (or a pinch) picks the cell size, keeping the cell under the
+// pointer in place.
 let lastWheel = 0;
 zoomCanvas.addEventListener('wheel', (e) => {
   if (!zoomFull) return;
   e.preventDefault();
+  if (e.deltaY) stepZoomFullSize(e.deltaY < 0 ? 1 : -1, e);
+}, { passive: false });
+
+// One cell size larger (dir 1) or smaller (-1) around the point `e` ({clientX, clientY}).
+function stepZoomFullSize(dir, e) {
   const z = me?.view?.zoom;
   const now = performance.now();
-  if (!z || !lastStatus?.ready || now - lastWheel < 180 || !e.deltaY) return;
+  if (!z || !lastStatus?.ready || now - lastWheel < 180) return;
   lastWheel = now;
   const k = ZOOM_FULL_SIZES.indexOf(zoomFullSize);
-  const next = ZOOM_FULL_SIZES[clampTo(k + (e.deltaY < 0 ? 1 : -1), [0, ZOOM_FULL_SIZES.length - 1])];
+  const next = ZOOM_FULL_SIZES[clampTo(k + dir, [0, ZOOM_FULL_SIZES.length - 1])];
   if (next === zoomFullSize) return;
   const [i, j] = zoomCellAt(e, z);
   zoomFullSize = next;
@@ -605,21 +725,65 @@ zoomCanvas.addEventListener('wheel', (e) => {
   const nj = Math.floor((e.clientY - rect.top) / cell);
   clearTimeout(zoomSizeTimer);
   sendZoom({ cols: t[0], rows: t[1], x0: z.x0 + i - ni, y0: z.y0 + j - nj });
-}, { passive: false });
+}
 
 // Drag the zoom window's cells to move it (sent at most every 100 ms); a click without
-// dragging selects the cell.
-let zoomPan = null; // { x, y, x0, y0, moved, to } while the button is down
-let zoomPanned = false; // the click that ends a drag is not a cell click
+// dragging selects the cell. Two fingers pinch: in full screen the cell size, as the
+// wheel; beside the world, cells 2× larger or back, as the right click.
+const PINCH_STEP = 1.3; // the change of the distance between the fingers for one step
+let zoomPan = null; // { x, y, x0, y0, moved, to, id } while the button is down
+let zoomNoClick = false; // the click that ends a drag, pinch or long press is not a cell click
 let zoomPanTimer = null;
+const zoomTouches = new Map(); // pointerId -> {clientX, clientY} of the fingers down
+let zoomPinch = null; // { d }: the distance between the fingers at the last step
+
+const pinchPoints = () => [...zoomTouches.values()];
+function pinchDistance() {
+  const [a, b] = pinchPoints();
+  return Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY) || 1;
+}
+
 zoomCanvas.addEventListener('pointerdown', (e) => {
   const z = me?.view?.zoom;
+  if (e.pointerType !== 'mouse') {
+    if (!zoomTouches.size) zoomNoClick = false;
+    zoomTouches.set(e.pointerId, { clientX: e.clientX, clientY: e.clientY });
+    if (zoomTouches.size === 2) { // the second finger: a pinch instead of a drag
+      zoomPan = null;
+      zoomCanvas.classList.remove('panning');
+      zoomNoClick = true;
+      zoomPinch = { d: pinchDistance() };
+      return;
+    }
+    if (zoomTouches.size > 2) return;
+  } else {
+    zoomNoClick = false;
+  }
   if (e.button !== 0 || !z || !lastStatus?.ready) return;
   zoomPan = { x: e.clientX, y: e.clientY, x0: z.x0, y0: z.y0, moved: false, id: e.pointerId };
 });
+
+function pinchMove(e) {
+  const z = me?.view?.zoom;
+  zoomTouches.set(e.pointerId, { clientX: e.clientX, clientY: e.clientY });
+  if (!z || !lastStatus?.ready) return;
+  const ratio = pinchDistance() / zoomPinch.d;
+  if (ratio < PINCH_STEP && ratio > 1 / PINCH_STEP) return;
+  zoomPinch.d = pinchDistance();
+  const [a, b] = pinchPoints();
+  const mid = { clientX: (a.clientX + b.clientX) / 2, clientY: (a.clientY + b.clientY) / 2 };
+  const dir = ratio > 1 ? 1 : -1;
+  if (zoomFull) stepZoomFullSize(dir, mid);
+  else setZoomScale(dir > 0 ? 2 : 1, mid, z);
+}
+
 zoomCanvas.addEventListener('pointermove', (e) => {
   const z = me?.view?.zoom;
-  if (!zoomPan || !z) return;
+  if (zoomPinch && zoomTouches.has(e.pointerId)) {
+    pinchMove(e);
+    return;
+  }
+  if (!zoomPan || !z || e.pointerId !== zoomPan.id) return;
   const mx = e.clientX - zoomPan.x;
   const my = e.clientY - zoomPan.y;
   if (!zoomPan.moved) {
@@ -635,17 +799,28 @@ zoomCanvas.addEventListener('pointermove', (e) => {
     if (zoomPan?.to) sendZoom(zoomPan.to);
   }, 100);
 });
-function endZoomPan() {
+function endZoomPan(e) {
+  zoomTouches.delete(e.pointerId);
+  if (zoomTouches.size < 2) zoomPinch = null;
+  if (e.pointerId !== zoomPan?.id) return;
   const pan = zoomPan;
   zoomPan = null;
   zoomCanvas.classList.remove('panning');
-  if (pan?.moved) {
-    zoomPanned = true;
+  if (pan.moved) {
+    zoomNoClick = true;
     if (pan.to) sendZoom(pan.to);
   }
 }
 zoomCanvas.addEventListener('pointerup', endZoomPan);
 zoomCanvas.addEventListener('pointercancel', endZoomPan);
+
+// A long press in the zoom window is its right click.
+longPress(zoomCanvas, (p) => {
+  zoomNoClick = true;
+  zoomPan = null;
+  zoomCanvas.classList.remove('panning');
+  zoomRightClick(p);
+});
 
 // The zoom window as a frame over the world picture (in % of the world, so it follows
 // the canvas size).
@@ -676,8 +851,8 @@ function picturePoint(e) {
   };
 }
 
-// Delphi: Image1MouseUp. Left button: next view mode; right button: the zoom window
-// moves there. With Inspect on, either button selects the cell.
+// Delphi: Image1MouseUp. Left button (tap): next view mode; right button (long press):
+// the zoom window moves there. With Inspect on, either button selects the cell.
 function worldClick(e) {
   if ((e.button !== 0 && e.button !== 2) || !lastStatus?.ready) return;
   live.send({ type: 'click', ...picturePoint(e), button: e.button === 2 ? 'right' : 'left' });
@@ -688,17 +863,25 @@ viewSelect.addEventListener('change', () => {
   viewSelect.blur();
 });
 $('zoom-close').addEventListener('click', () => {
+  zoomWindowOpen = false; // full screen does not record it
+  storageSet('zoomWindowOpen', 'false');
   if (zoomFull) setZoomFull(false);
-  sendZoom({ open: false });
+  else sendZoom({ open: false });
 });
 $('zoom-open').addEventListener('click', () => sendZoom({ open: true }));
 
-canvas.addEventListener('mouseup', worldClick);
+// Pointer events, not mouse ones: a finger that scrolls the page cancels its pointer, so
+// scrolling over the picture is not a click.
+const worldLongPressed = longPress(canvas, worldClick);
+canvas.addEventListener('pointerup', (e) => {
+  if (!worldLongPressed()) worldClick(e);
+});
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
 // Drag the frame to move the zoom window (sent at most every 100 ms while dragging).
-// A click on it without dragging counts as a click on the world.
+// A click on it without dragging counts as a click on the world, a long press too.
 let zoomSendTimer = null;
+const boxLongPressed = longPress(zoomBox, worldClick);
 zoomBox.addEventListener('pointerdown', (e) => {
   const z = me?.view?.zoom;
   if (!z || e.button !== 0) return;
@@ -731,7 +914,7 @@ zoomBox.addEventListener('pointerup', (e) => {
   zoomDrag = null;
   if (!drag) return;
   if (drag.moved) sendZoom(drag.to);
-  else worldClick(e);
+  else if (!boxLongPressed()) worldClick(e);
 });
 zoomBox.addEventListener('pointercancel', () => { zoomDrag = null; });
 zoomBox.addEventListener('mouseup', (e) => { if (e.button === 2) worldClick(e); });
@@ -759,8 +942,8 @@ function zoomCellAt(e, z) {
 // A click in the zoom window selects the cell there (Delphi: DoMouseAction when zoomed).
 zoomCanvas.addEventListener('click', (e) => {
   const z = me?.view?.zoom;
-  if (zoomPanned) {
-    zoomPanned = false;
+  if (zoomNoClick) {
+    zoomNoClick = false;
     return;
   }
   if (!lastStatus?.ready || !z) return;
@@ -768,22 +951,32 @@ zoomCanvas.addEventListener('click', (e) => {
   live.send({ type: 'zoom_click', x: i * ZOOM_CELL_PX + 5, y: j * ZOOM_CELL_PX + 5 });
 });
 
-// Right click in the zoom window: cells twice as large, or back to the usual size,
-// centred on the cell under the pointer (not in Delphi). The window keeps its size on the
-// page; the server works out the new number of columns and rows the same way.
-zoomCanvas.addEventListener('contextmenu', (e) => {
-  e.preventDefault();
+// Right click (long press) in the zoom window: cells twice as large, or back to the usual
+// size, centred on the cell under the pointer (not in Delphi). The window keeps its size on
+// the page; the server works out the new number of columns and rows the same way.
+function zoomRightClick(e) {
   const z = me?.view?.zoom;
   if (!lastStatus?.ready || !z) return;
-  const [i, j] = zoomCellAt(e, z);
   if (zoomFull) { // full screen: the wheel sizes the cells; right click centres here
+    const [i, j] = zoomCellAt(e, z);
     sendZoom({ x0: z.x0 + i - Math.floor(z.w / 2), y0: z.y0 + j - Math.floor(z.h / 2) });
     return;
   }
-  const scale = z.scale === 2 ? 1 : 2;
+  setZoomScale(z.scale === 2 ? 1 : 2, e, z);
+}
+
+// Cells `scale` times the usual size, centred on the cell under `e`.
+function setZoomScale(scale, e, z) {
+  if ((z.scale || 1) === scale) return;
+  const [i, j] = zoomCellAt(e, z);
   const cols = Math.floor((z.w * (z.scale || 1)) / scale);
   const rows = Math.floor((z.h * (z.scale || 1)) / scale);
   sendZoom({ scale, x0: z.x0 + i - Math.floor(cols / 2), y0: z.y0 + j - Math.floor(rows / 2) });
+}
+
+zoomCanvas.addEventListener('contextmenu', (e) => {
+  e.preventDefault();
+  if (!touchContextMenu()) zoomRightClick(e);
 });
 
 initViewModes().catch(() => { /* retried below once the server is up */ });
@@ -798,8 +991,10 @@ function renderInspect(ready, on) {
   inspectBtn.setAttribute('aria-pressed', String(Boolean(on)));
   canvas.classList.toggle('inspecting', Boolean(on));
   worldHint.textContent = on
-    ? 'Click a cell to inspect it'
-    : 'Left click: next view · Right click: zoom here · Arrow keys move the zoom';
+    ? `${TOUCH ? 'Tap' : 'Click'} a cell to inspect it`
+    : TOUCH
+      ? 'Tap: next view · Long press: zoom here · Drag the frame to move the zoom'
+      : 'Left click: next view · Right click: zoom here · Arrow keys move the zoom';
 }
 
 // Delphi: MCoPShadowButton7 (a toggle button)
@@ -846,6 +1041,9 @@ function setBar(id, { value, max }) {
 }
 
 function renderCell(info) {
+  // full screen shows the panel over the zoom while a cell is selected (styles.css); first,
+  // so the enlarged cell below gets its size
+  document.body.classList.toggle('has-cell', Boolean(info));
   $('cell-empty').hidden = Boolean(info);
   $('cell-info').hidden = !info;
   $('cell-actions').hidden = !info;

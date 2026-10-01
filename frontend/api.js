@@ -59,4 +59,6 @@ export const api = {
   // Settings window: { tabs, values }; saving returns the status with the new `settings`
   settings: () => getJson('/api/settings'),
   saveSettings: (values, restart) => sendJson(`/api/settings${restart ? '?restart=true' : ''}`, 'PUT', values),
+  // Admin: where the time of an iteration goes; only { version } while `since` is current
+  perf: (since) => getJson(since == null ? '/api/perf' : `/api/perf?since=${since}`),
 };

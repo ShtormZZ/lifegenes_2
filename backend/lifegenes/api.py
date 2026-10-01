@@ -256,6 +256,14 @@ def dna_stats(request: Request, food: str = "all", stage: str = "all"):
     return _ready_engine(request).dna_stats(food, stage)
 
 
+@app.get("/api/perf", dependencies=ADMIN)
+def perf(request: Request, since: int | None = None):
+    """Where the time of an iteration goes (perf.py): ms per iteration of each phase and
+    the render thread's ms per drawing, one point per 50 iterations. With `since`, the
+    version the page has, only {"version"} comes back until there is a new point."""
+    return _engine(request).perf.to_json(since)
+
+
 @app.get("/api/view")
 def view_modes():
     """Names of the view modes, in click order."""

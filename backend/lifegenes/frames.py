@@ -13,6 +13,7 @@ The pictures are scaled down and encoded lazily, once per mode and version, whoe
 """
 import logging
 import threading
+import time
 
 import numpy as np
 
@@ -26,12 +27,14 @@ ENCODERS = {"webp": to_webp, "png": to_png}
 
 
 class WorldFrames:
-    def __init__(self, refresh, on_drawn=None):
+    def __init__(self, refresh, on_drawn=None, perf=None):
         """`refresh()` runs in the render thread after a submit was skipped while it was
         busy; it should submit the current world unless the next iteration will.
-        `on_drawn()` runs in the render thread after each new version of the pictures."""
+        `on_drawn()` runs in the render thread after each new version of the pictures.
+        `perf` (perf.Perf) gets the time of each drawing."""
         self._refresh = refresh
         self._on_drawn = on_drawn
+        self._perf = perf
         self.pics = np.zeros((N_WORLD_MODES, EnvY, EnvX, 3), np.uint8)  # one pixel per cell
         self.version = 0              # of `pics`; 0 until the first snapshot is drawn
         self.its = 0                  # the iteration `pics` show
@@ -103,7 +106,10 @@ class WorldFrames:
                     return
             try:
                 with self._pics_lock:
+                    t = time.perf_counter()
                     VisualizeAll(self.pics, self._snap, self._snap_evo)
+                    if self._perf is not None:
+                        self._perf.add_draw(time.perf_counter() - t)
                     self.its = self._snap_its
                     self.version += 1
             except Exception:

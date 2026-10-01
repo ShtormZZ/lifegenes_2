@@ -132,9 +132,9 @@ def test_collect_count_is_the_family(w):
     put(w, 9, 10, dna={1: 8, 14: 37})                  # a stranger with a module
     B = put(w, 11, 10, dna={1: 7})
     h.BIO_EraseCell(B)                                 # dead kin
-    assert life.BioCollectCount(w.BioMass, 10, 10, 7) == 2
+    assert life.BioNearCountRelated(w.BioMass, 10, 10, 7) == 2
     put(w, EnvX, 20, dna={1: 7})                       # X wraps
-    assert life.BioCollectCount(w.BioMass, 1, 20, 7) == 1
+    assert life.BioNearCountRelated(w.BioMass, 1, 20, 7) == 1
 
 
 def test_collective_37_counts_kin_not_strangers(w):
@@ -152,11 +152,11 @@ def test_cuckoo_is_kin_for_everyone_and_knows_its_own(w):
     # all-time 64 (user decision, 2026-09-29)
     put(w, 10, 9, dna={1: 8, 8: 64})                   # a cuckoo of family 8
     put(w, 10, 11, dna={1: 9})                         # a stranger
-    assert life.BioCollectCount(w.BioMass, 10, 10, 7) == 1
-    assert life.BioNearCount(w.BioMass, 10, 10, 7) == 1        # sensors 194..196
+    assert life.BioNearCountRelated(w.BioMass, 10, 10, 7) == 1
+    assert life.BioNearCountRelated(w.BioMass, 10, 10, 7) == 1
     put(w, 10, 8, dna={1: 8})                          # the cuckoo's real kin
     put(w, 11, 9, dna={1: 7})
-    assert life.BioCollectCount(w.BioMass, 10, 9, 8) == 1      # sees only its own
+    assert life.BioNearCountRelated(w.BioMass, 10, 9, 8) == 1      # sees only its own
 
 
 def test_cuckoo_is_spared_and_still_attacks(w):
@@ -307,8 +307,8 @@ def test_predator_and_near_counts(w):
     put(w, 10, 11, dna={2: 6, 1: 7})
     put(w, 9, 10, dna={1: 7})
     assert life.BioPredatorCount(w.BioMass, 10, 10) == 2
-    assert life.BioNearCount(w.BioMass, 10, 10, 0) == 3
-    assert life.BioNearCount(w.BioMass, 10, 10, 7) == 2
+    assert life.BioNearCount(w.BioMass, 10, 10) == 3
+    assert life.BioNearCountRelated(w.BioMass, 10, 10, 7) == 2
 
 
 # --- movement -----------------------------------------------------------------------
@@ -648,6 +648,183 @@ def test_iteration_reset_clears_new_flag(w):
     h.FLAGS_SetIsNew(B, True)
     life.IterationReset(w.BioMass, *WHOLE)
     assert not h.FLAGS_GetIsNew(cell(w, 5, 5)) and cell(w, 5, 5)["Actions"] == 0
+
+
+# --- rules changed by the review of life.py (user decisions, 2026-10-01) ---------------
+# With turn 1 the scan runs left to right, so a cell at x = 99 has had its turn when the
+# cell at x = 100 acts on it.
+
+def test_family_0_counts_only_its_own(w):
+    # sensor 196 (no friendly cell around) of a cell of family 0: kin 0 meant "any family"
+    for x, neighbour in ((100, 7), (200, 0)):
+        # gene 16 = 1: Memory keeps the value of Sensor 1
+        put(w, x, MID, dna={1: 0, 2: 1, 16: 1, 21: 196}, Mass=5, Life=5, Energy=100)
+        put(w, x, MID - 1, dna={1: neighbour, 2: 1}, Mass=2, Life=2, Energy=100)
+    run_iteration(w)
+    assert h.FLAGS_GetMemory(cell(w, 100, MID))          # a stranger is not a friend
+    assert not h.FLAGS_GetMemory(cell(w, 200, MID))
+    assert life.BioNearCountRelated(w.BioMass, 200, MID, 0) == 1
+
+
+def test_prion_spares_a_cell_with_46_in_either_gene(w):
+    # Delphi looked at gene 14 only
+    for x, victim in ((100, {15: 46}), (200, {})):
+        put(w, x, MID, dna={1: 7, 2: 1, 7: 4, 14: 46}, mature=True, Mass=10, Life=10, Energy=200)
+        # young: its own 46 is asleep
+        put(w, x + 1, MID, dna={1: 8, 2: 1, **victim}, Mass=10, Life=10, Energy=100)
+    run_iteration(w)
+    assert cell(w, 101, MID)["DNA"][14] == 0
+    assert cell(w, 201, MID)["DNA"][14] == 46
+
+
+def test_child_11_adds_to_the_alltime_discount(w):
+    # Delphi replaced the discount of all-time 46..50 with the child module's
+    w.envp[0]["BIOMatureEn"] = 255
+    for x, genes in ((100, {8: 50, 13: 11}), (200, {8: 50})):
+        # DNA 17 = 0x11: always moves; DNA 18 = 0x40: to the right
+        put(w, x, MID, dna={2: 1, 17: 0x11, 18: 0x40, **genes}, Mass=5, Life=5, Energy=100)
+    run_iteration(w)
+    # the move is 5 cheaper, the module costs 1
+    assert cell(w, 100, MID)["Energy"] - cell(w, 200, MID)["Energy"] == 5 - 1
+
+
+@pytest.mark.parametrize("energy, child_mass", [(60, 1), (300, 2)])
+def test_gemmation_2_takes_20_only_with_the_mass(w, energy, child_mass):
+    # Delphi took the 20 Energy from the child even when it got no extra Mass
+    w.envp[0]["BioMut"] = 0
+    w.envp[0]["BIOBirthEnergy"] = 50
+    w.EnvO[100, MID] = 0                                 # not fed: 5 upkeep only
+    put(w, 100, MID, dna={2: 1, 4: 2, 7: 1}, mature=True, Mass=5, Life=5, Energy=energy)
+    run_iteration(w)
+    child, parent = cell(w, 100, MID - 1), cell(w, 100, MID)
+    # 60 - 5: the base Energy is 55 * 2 // 3 // 2 = 18, too little for the extra Mass
+    assert not child["free"] and child["Mass"] == child_mass
+    assert child["Energy"] == parent["Energy"] - (20 if child_mass == 2 else 0)
+
+
+@pytest.mark.parametrize("energy, recovers", [(20, False), (100, True)])
+def test_full_recovery_needs_the_energy(w, energy, recovers):
+    # emergency 13: if Sensor 3 (here: no food) and Mass < 30, full Health for 25 + Mass
+    # Energy; before, a cell short of it paid the debt in Health
+    w.envp[0]["BIOMatureEn"] = 255
+    for x, e12 in ((100, 13), (200, 0)):
+        w.EnvO[x, MID] = 0
+        put(w, x, MID, dna={2: 1, 12: e12, 23: 1}, Mass=10, Life=4, Energy=energy)
+    run_iteration(w)
+    a, b = cell(w, 100, MID), cell(w, 200, MID)
+    if recovers:
+        assert a["Life"] == 10 and b["Energy"] - a["Energy"] == 25 + 10
+    else:
+        assert (a["Life"], a["Energy"]) == (b["Life"], b["Energy"])
+
+
+@pytest.mark.parametrize("next_movie, value", [(0, False), (2, True), (0xF2, False)])
+def test_sensor_81_is_a_blocked_move(w, next_movie, value):
+    # "Can't perform movement": it wanted to move (1..4) and did not (no 0xF0 mark); a cell
+    # that did not try counted too
+    put(w, 100, MID, dna={2: 1, 16: 1, 21: 81}, Mass=5, Life=5, Energy=100, NextMovie=next_movie)
+    run_iteration(w)
+    assert h.FLAGS_GetMemory(cell(w, 100, MID)) == value
+
+
+@pytest.mark.parametrize("attacker", [{14: 55}, {14: 56}, {14: 58}, {4: 10}])
+def test_every_kill_leaves_the_attack_flag(w, attacker):
+    # view 7 (wars) draws it on the free place; the scavengers, hell and the virus left none
+    w.envp[0]["BIOVirusVictimDeathChance"] = 100
+    A = put(w, 100, MID, dna={2: 1, 7: 4, **attacker}, mature=True, Mass=10, Life=10, Energy=100)
+    h.FLAGS_SetMemory(A, True)                           # hell (58) kills when it remembers
+    put(w, 101, MID, dna={1: 7, 2: 1}, Mass=3, Life=2, Energy=50)
+    run_iteration(w)
+    V = cell(w, 101, MID)
+    assert V["free"] and h.FLAGS_GetAttack(V) and V["Actions"] == 55
+
+
+def test_mutation_leaves_the_family_gene(w):
+    # gene 1 is recomputed right after a mutation, so it is not drawn
+    B = put(w, 5, 5, dna={1: 123})
+    changed = set()
+    for _ in range(3000):
+        before = B["DNA"].copy()
+        life._mutate(w.envp[0], B)
+        changed |= set(np.flatnonzero(B["DNA"] != before).tolist())
+    assert B["DNA"][1] == 123 and 1 not in changed and len(changed) > 15
+
+
+def test_poisoned_neighbour_dies_at_once(w):
+    # strong poison 20 on a neighbour that has had its turn: before, it lived on with no
+    # Health until its next turn
+    for seed in range(1, 40):
+        seed_rng(seed)
+        for chem in (w.EnvO, w.EnvCO, w.EnvBI):
+            chem[1:, 1:] = 10
+        put(w, 100, MID, dna={1: 7, 2: 1, 7: 3, 14: 20}, mature=True, Mass=20, Life=12, Energy=100)
+        put(w, 99, MID, dna={1: 8, 2: 1}, Mass=10, Life=2, Energy=100)
+        run_iteration(w)
+        if cell(w, 100, MID)["Actions"] == 43:          # 40 + 3: it struck to the left
+            break
+    else:
+        pytest.fail("the poisoner never struck")
+    V = cell(w, 99, MID)
+    assert V["free"] and V["Actions"] == 55 and h.FLAGS_GetAttack(V)
+
+
+def test_gift_stops_at_the_energy_cap(w):
+    # 64 gives 4 ModEnergy to the weakest kin around, here one that has had its turn:
+    # before, its Energy stayed over its cap until its next turn
+    cap = int(w.envp[0]["BIOStoreEn"])                   # for Mass 1
+    w.EnvO[99, MID] = 0                                  # it does not eat: Mass stays 1
+    G = put(w, 100, MID, dna={1: 7, 2: 1, 14: 64}, mature=True, Mass=10, Life=10, Energy=100)
+    h.FLAGS_SetMemory(G, True)                           # 64 gives when it remembers
+    put(w, 99, MID, dna={1: 7, 2: 1}, mature=True, Mass=1, Life=1, Energy=cap)
+    run_iteration(w)
+    assert cell(w, 99, MID)["Energy"] == cap
+
+
+def test_parasite_takes_health_with_the_mass(w):
+    # 57 takes 1 Mass from a neighbour that has had its turn: its Health follows at once
+    w.EnvO[99, MID] = 0
+    put(w, 100, MID, dna={1: 7, 2: 1, 7: 3, 14: 57}, mature=True, Mass=10, Life=10, Energy=100)
+    put(w, 99, MID, dna={1: 8, 2: 1}, mature=True, Mass=3, Life=3, Energy=100)
+    run_iteration(w)
+    V = cell(w, 99, MID)
+    assert V["Mass"] == 2 and V["Life"] == 2
+
+
+def test_moved_cell_sends_its_message_once(w):
+    # moving down in a downward scan (turn_m 2), it is met again below: before, it sent its
+    # message from there too
+    A = put(w, 10, 10, dna={20: 5}, NextMovie=2)
+    h.MSG_SetMessageOut(A, 7)
+    put(w, 11, 10, dna={20: 5})                          # next to where it was
+    put(w, 10, 12, dna={20: 5})                          # next to where it went
+    life.LifeMove(w.BioMass, w.envp, *WHOLE, 2)
+    assert not cell(w, 10, 11)["free"]
+    assert h.MSG_GetMessageIn(cell(w, 11, 10)) == 7
+    assert h.MSG_GetMessageIn(cell(w, 10, 12)) == 0
+
+
+def test_adult_8_whichever_gene(w):
+    # 8 runs after the other adult module, so the +7 lifetime of 6 counts in both orders:
+    # before, 8 in gene 14 paid for a lifetime that 6 in gene 15 extended afterwards
+    age = int(w.envp[0]["ConstDNAAge"][2]) + 2           # past the lifetime, within +7
+    for x, genes in ((100, {14: 8, 15: 6}), (200, {14: 6, 15: 8}), (300, {14: 6})):
+        put(w, x, MID, dna={2: 1, **genes}, mature=True, Mass=5, Life=5, Energy=100, LifeCount=age)
+    run_iteration(w)
+    a, b, c = (cell(w, x, MID) for x in (100, 200, 300))
+    assert a["Energy"] == b["Energy"] == c["Energy"]     # 8 had nothing to pay
+    assert a["Life"] == b["Life"] == c["Life"]
+
+
+def test_child_9_heals_with_the_energy_it_has(w):
+    # before, it needed more than 20 Energy of this iteration's income
+    w.envp[0]["BIOMatureEn"] = 255
+    for x, genes in ((100, {13: 9}), (200, {})):
+        w.EnvO[x, MID] = 0                               # not fed: no income at all
+        put(w, x, MID, dna={2: 1, **genes}, Mass=10, Life=2, Energy=100)
+    run_iteration(w)
+    a, b = cell(w, 100, MID), cell(w, 200, MID)
+    assert a["Life"] == 10 and b["Life"] < 5
+    assert b["Energy"] - a["Energy"] == 20
 
 
 # --- whole simulation ---------------------------------------------------------------

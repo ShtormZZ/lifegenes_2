@@ -82,7 +82,6 @@
             <section class="zoom-panel" id="zoom-panel" aria-label="Zoom" hidden>
               <canvas id="zoom" title="Click a cell to inspect it · Right click: cells 2× larger / back"></canvas>
               <div class="zoom-head">
-                <span class="zoom-coords" id="zoom-coords"></span>
                 <button class="btn btn-sm btn-icon" id="zoom-full" title="Full screen zoom (F)"><svg><use href="#i-expand"/></svg></button>
                 <button class="btn btn-sm btn-icon" id="zoom-close" title="Close the zoom window"><svg><use href="#i-close"/></svg></button>
               </div>
@@ -99,6 +98,17 @@
           <p class="empty" id="stats-empty">Statistics appear every 50 iterations once the world is running.</p>
           <ul class="stats-list" id="stats-list"></ul>
           <div class="graph-grid" id="graph-grid"></div>
+        </section>
+
+        <!-- Admin only: where the time of an iteration goes (GET /api/perf), shown after
+             the sign-in -->
+        <section class="card perf-info" id="perf-card" aria-labelledby="perf-title" hidden>
+          <div class="card-head">
+            <h2 id="perf-title">Performance</h2>
+            <span class="stats-meta" id="perf-meta"></span>
+          </div>
+          <p class="empty" id="perf-empty">Timings appear every 50 iterations while the world runs.</p>
+          <div class="graph-grid" id="perf-grid"></div>
         </section>
       </div>
 

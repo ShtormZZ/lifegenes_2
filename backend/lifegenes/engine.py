@@ -19,6 +19,7 @@ from . import dnastats
 from .cellinfo import cell_at, cell_info_form, show_bio_info, zoom_cell_at
 from .environment import ReCalcDNAConsts, ReCalcEnv
 from .frames import ENCODERS, WorldFrames
+from .perf import Perf
 from .render import View, warm_up_render
 from .zoom2 import CELL_DTYPE
 from .settings import apply_settings, read_settings, validate
@@ -95,7 +96,9 @@ class Engine:
         self._speed_its = 0
         self._speed_t = time.monotonic()
         self._listeners = []
-        self.frames = WorldFrames(self._refresh_frames, on_drawn=self._emit)
+        self.perf = Perf()                    # where the time goes, for the admin (/api/perf)
+        self._its_done = 0                    # iterations run, for perf
+        self.frames = WorldFrames(self._refresh_frames, on_drawn=self._emit, perf=self.perf)
         self._frames_stale = True             # the world changed since the last snapshot
         self._world_serial = 0                # bumps whenever the world changes
         self._dna_stats = None                # (world serial, food, stage), statistics
@@ -513,6 +516,8 @@ class Engine:
                     return
                 commands = list(self._commands)
                 self._commands.clear()
+            t = time.perf_counter()
+            its = self._its_done
             for name, arg, done in commands:
                 try:
                     self._apply(name, arg)
@@ -522,6 +527,10 @@ class Engine:
                 self._iteration()
             self._update_speed()
             self._emit()
+            if self._its_done > its:
+                timings = self.sim.timings.copy()
+                self.sim.timings[:] = 0
+                self.perf.iterations(self._its_done - its, timings, time.perf_counter() - t)
 
     def _apply(self, name, arg=None):
         sim = self.sim
@@ -580,9 +589,15 @@ class Engine:
 
     def _iteration(self):
         sim = self.sim
+        perf = self.perf
+        t = time.perf_counter()
         with self._lock:
+            t1 = time.perf_counter()
+            perf.add("lock", t1 - t)       # waited for the hub, the zoom or a cell request
             sim.iterate(1)
+            t2 = time.perf_counter()
             self._collect_events()
+            perf.add("zoom", time.perf_counter() - t2)
             self.message = hint_message(int(sim.world.Its), self.message)
             self._track_season()
             if self._w_reset:
@@ -592,8 +607,11 @@ class Engine:
             elif sim.CurBio == 0 and self.autorestart:
                 sim.reset_board()
                 self._season = None
+            t3 = time.perf_counter()
             self._world_changed()
+            perf.add("handover", time.perf_counter() - t3)
         self._speed_its += 1
+        self._its_done += 1
 
     def _collect_events(self):
         """v2 zoom windows: note what happened in them in this iteration."""

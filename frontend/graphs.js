@@ -132,15 +132,11 @@ function drawStacked(ctx, w, h, rows, capacity, graph) {
   }
 }
 
-// Draws graph `index` from stats.graphs. Returns { caption, ranges }: the value range for
-// the header (single-line graphs) and one range text per legend item (multi-line graphs).
-export function drawGraph(canvas, stats, index) {
-  const graph = GRAPHS[index];
+// A cleared canvas with faint horizontal guides.
+function clearGraph(canvas) {
   const { w, h } = fitCanvas(canvas);
   const ctx = canvas.getContext('2d');
   ctx.clearRect(0, 0, w, h);
-
-  // faint horizontal guides
   ctx.strokeStyle = 'rgba(255, 255, 255, 0.06)';
   ctx.lineWidth = 1;
   for (let k = 1; k < 4; k++) {
@@ -149,6 +145,14 @@ export function drawGraph(canvas, stats, index) {
     ctx.lineTo(w, Math.round((h * k) / 4) + 0.5);
     ctx.stroke();
   }
+  return { ctx, w, h };
+}
+
+// Draws graph `index` from stats.graphs. Returns { caption, ranges }: the value range for
+// the header (single-line graphs) and one range text per legend item (multi-line graphs).
+export function drawGraph(canvas, stats, index) {
+  const graph = GRAPHS[index];
+  const { ctx, w, h } = clearGraph(canvas);
 
   const empty = { caption: '', ranges: null };
   if (!stats) return empty;
@@ -176,4 +180,65 @@ export function drawGraph(canvas, stats, index) {
 
 export function legendItems(index) {
   return GRAPHS[index].layers || GRAPHS[index].lines || [];
+}
+
+// --- admin: where the time of an iteration goes (GET /api/perf, perf.py) ---------------
+
+// The phases of an iteration, bottom to top; they add up to the engine loop's time.
+export const PERF_PHASES = [
+  { id: 'reset', label: 'Reset', color: rgb(130, 130, 150) },
+  { id: 'life', label: 'Life', color: rgb(60, 200, 90) },
+  { id: 'move', label: 'Move', color: rgb(230, 200, 40) },
+  { id: 'environment', label: 'Diffusion', color: rgb(70, 140, 255) },
+  { id: 'stats', label: 'Statistics', color: rgb(170, 110, 230) },
+  { id: 'zoom', label: 'Zoom events', color: rgb(0, 200, 200) },
+  { id: 'handover', label: 'To render', color: rgb(240, 130, 40) },
+  { id: 'lock', label: 'Lock wait', color: rgb(230, 60, 60) },
+  { id: 'other', label: 'Other', color: rgb(100, 100, 100) },
+];
+
+export const PERF_RENDER = [
+  { label: 'ms per drawing', color: rgb(240, 130, 40) },
+  { label: 'drawn iterations', color: rgb(130, 130, 150) },
+];
+
+const ms = (v) => `${v.toFixed(1)} ms`;
+
+// Iteration time: ms per iteration of each phase, stacked on the scale of the largest
+// total. Caption: the last total and iterations per second; legend: the last values.
+export function drawPerf(canvas, perf) {
+  const { ctx, w, h } = clearGraph(canvas);
+  if (!perf?.ms?.length) return { caption: '', ranges: null };
+  const cols = PERF_PHASES.map((p) => perf.phases.indexOf(p.id));
+  const totals = perf.ms.map((row) => row.reduce((s, v) => s + v, 0));
+  const top = Math.max(...totals) || 1;
+  const step = w / perf.capacity;
+  perf.ms.forEach((row, i) => {
+    let y = h;
+    PERF_PHASES.forEach((phase, k) => {
+      const part = cols[k] < 0 ? 0 : (row[cols[k]] / top) * h;
+      ctx.fillStyle = phase.color;
+      ctx.fillRect(i * step, y - part, Math.ceil(step), part + 0.5);
+      y -= part;
+    });
+  });
+  const last = perf.ms[perf.ms.length - 1];
+  const total = totals[totals.length - 1];
+  return {
+    caption: `${ms(total)} · ${(total > 0 ? 1000 / total : 0).toFixed(1)} it/s`,
+    ranges: cols.map((c) => (c < 0 ? '' : ms(last[c]))),
+  };
+}
+
+// The render thread draws all world views in parallel with the iterations: ms per
+// drawing, and the share of the iterations it drew (the rest it skipped while busy).
+export function drawPerfRender(canvas, perf) {
+  const { ctx, w, h } = clearGraph(canvas);
+  if (!perf?.render_ms?.length) return { caption: '', ranges: null };
+  const { min, max } = drawLine(ctx, w, h, perf.render_ms, perf.capacity, PERF_RENDER[0].color);
+  const drawn = perf.drawn[perf.drawn.length - 1];
+  return {
+    caption: `${ms(min)} – ${ms(max)}`,
+    ranges: [ms(perf.render_ms[perf.render_ms.length - 1]), pct(drawn)],
+  };
 }

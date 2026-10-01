@@ -12,8 +12,12 @@ calls of WorkFlow are not ported (optional feature, left out by decision).
 
 Delphi overlaps 2-4 in threads and only waits for the first diffusion thread to finish;
 running them to completion in order removes those races (see docs/delphi-bugs.md).
+
+The phases are jitted functions called one after another from Python, so that each can be
+timed (`Simulation.timings`, read by the engine for perf.py).
 """
 import secrets
+from time import perf_counter
 
 import numpy as np
 from numba import njit
@@ -25,6 +29,7 @@ from .environment import (
 )
 from .life import Iteration, IterationReset, LifeMove
 from .pascal import pas_random, pas_round, seed_rng
+from .perf import SIM_PHASES
 from .state import World
 from .stats import Stats
 
@@ -43,22 +48,38 @@ def quadrants():
     ], dtype=np.int64)
 
 
-@njit(cache=True, nogil=True)
-def _iterate(BioMass, EnvO, EnvCO, EnvBI, envp, napr, quads, EE):
-    P = envp[0]
+# One iteration in phases, each called and timed from Simulation._step. The random `turn`
+# and `turn_m` are drawn where the phase that uses them starts, as in the one-call loop
+# before 2026-10-01: the stream of random numbers, and so the world, is the same.
 
-    turn = pas_random(4) + 1
+@njit(cache=True, nogil=True)
+def _reset(BioMass, quads):
     for q in range(4):
         IterationReset(BioMass, quads[q, 0], quads[q, 1], quads[q, 2], quads[q, 3])
+
+
+@njit(cache=True, nogil=True)
+def _life(BioMass, EnvO, EnvCO, EnvBI, envp, napr, quads):
+    """The life phase; returns the cell count."""
+    turn = pas_random(4) + 1
     cur_bio = 0
     for q in range(4):
         cur_bio += Iteration(BioMass, EnvO, EnvCO, EnvBI, envp,
                              quads[q, 0], quads[q, 1], quads[q, 2], quads[q, 3], turn, napr, q)
+    return cur_bio
 
+
+@njit(cache=True, nogil=True)
+def _move(BioMass, envp, quads):
     turn_m = pas_random(4) + 1
     for q in range(4):
         LifeMove(BioMass, envp, quads[q, 0], quads[q, 1], quads[q, 2], quads[q, 3], turn_m)
 
+
+@njit(cache=True, nogil=True)
+def _environment(EnvO, EnvCO, EnvBI, envp, EE):
+    """Diffusion and seasons."""
+    P = envp[0]
     if P.isDiffusion:
         diffuse = P.Diff
         is_flow = P.Flow
@@ -72,8 +93,6 @@ def _iterate(BioMass, EnvO, EnvCO, EnvBI, envp, napr, quads, EE):
 
     if P.isSeason:
         ReCalcEnv(envp)
-
-    return cur_bio
 
 
 @njit(cache=True, nogil=True)
@@ -109,6 +128,8 @@ class Simulation:
         self.stats = Stats()
         self.MassOld = 0.0              # Stat.MassOld: FixMass reference
         self.errors_warning = False     # Image14 "Warning! Errors!"
+        # seconds of each phase of perf.SIM_PHASES, added up until the reader clears them
+        self.timings = np.zeros(len(SIM_PHASES))
         seed_rng(seed if seed is not None else secrets.randbits(31))
         set_default_params(self.world.envp)
         self.reset_board()
@@ -135,16 +156,29 @@ class Simulation:
 
     def iterate(self, n=1):
         """Run n iterations; returns the cell count after the last one."""
-        w = self.world
         for _ in range(n):
-            self.CurBio = _iterate(w.BioMass, w.EnvO, w.EnvCO, w.EnvBI, w.envp,
-                                   self.napr, self.quads, self._ee)
-            w.Its += 1
-            if w.Its % STAT_EVERY == 0:
-                self._do_stat()
-            if w.Its % MaxErrorFix == 0:
-                self.fix_mass()
+            self._step()
         return self.CurBio
+
+    def _step(self):
+        """One iteration, its phases timed into `timings` (perf.SIM_PHASES)."""
+        w, q, t = self.world, self.quads, self.timings
+        t0 = perf_counter()
+        _reset(w.BioMass, q)
+        t1 = perf_counter()
+        self.CurBio = _life(w.BioMass, w.EnvO, w.EnvCO, w.EnvBI, w.envp, self.napr, q)
+        t2 = perf_counter()
+        _move(w.BioMass, w.envp, q)
+        t3 = perf_counter()
+        _environment(w.EnvO, w.EnvCO, w.EnvBI, w.envp, self._ee)
+        t4 = perf_counter()
+        w.Its += 1
+        if w.Its % STAT_EVERY == 0:
+            self._do_stat()
+        if w.Its % MaxErrorFix == 0:
+            self.fix_mass()
+        t5 = perf_counter()
+        t += (t1 - t0, t2 - t1, t3 - t2, t4 - t3, t5 - t4)
 
     @property
     def AllChemCount(self):
