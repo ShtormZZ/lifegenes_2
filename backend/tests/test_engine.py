@@ -186,9 +186,10 @@ def test_view_survives_running(engine):
 
 
 def test_stats_block_only_when_outdated(engine):
-    st = engine.status(C)
+    assert "stats" not in engine.status(C)      # the answers to commands leave them out
+    st = engine.status(C, stats=True)
     assert "stats" in st and st["stats"]["version"] == st["stats_version"]
-    assert "stats" not in engine.status(C, st["stats_version"])
+    assert "stats" not in engine.status(C, st["stats_version"], stats=True)
     for key in ("pages", "graphs", "capacity", "its"):
         assert key in st["stats"]
 

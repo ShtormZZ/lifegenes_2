@@ -18,8 +18,8 @@ import time
 import numpy as np
 
 from .constants import EnvX, EnvY
-from .render import (N_WORLD_MODES, PicH, PicW, SNAP_DTYPE, Downsample, ExtractSnapshot,
-                     VisualizeAll, to_png, to_webp)
+from .render import (FRAMES_SHAPE, PicH, PicW, SNAP_DTYPE, Downsample, ExtractRows,
+                     ExtractSnapshot, VisualizeAll, to_png, to_webp)
 
 log = logging.getLogger(__name__)
 
@@ -35,10 +35,11 @@ class WorldFrames:
         self._refresh = refresh
         self._on_drawn = on_drawn
         self._perf = perf
-        self.pics = np.zeros((N_WORLD_MODES, EnvY, EnvX, 3), np.uint8)  # one pixel per cell
+        self.pics = np.zeros(FRAMES_SHAPE, np.uint8)  # one pixel per cell, [mode, x, y]
         self.version = 0              # of `pics`; 0 until the first snapshot is drawn
         self.its = 0                  # the iteration `pics` show
         self._snap = np.zeros((EnvX + 1, EnvY + 1), SNAP_DTYPE)
+        self._rows = np.zeros((EnvY + 1, 2), np.float32)   # light, temperature
         self._snap_evo = 0
         self._snap_its = 0
         self._cond = threading.Condition()   # guards the snapshot handover and `version`
@@ -68,6 +69,7 @@ class WorldFrames:
                 self._pending = True
                 return False
             ExtractSnapshot(self._snap, world.BioMass, world.EnvO, world.EnvCO, world.EnvBI)
+            ExtractRows(self._rows, world.envp)
             self._snap_evo = int(evolution_max)
             self._snap_its = int(world.Its)
             self._busy = True
@@ -107,7 +109,7 @@ class WorldFrames:
             try:
                 with self._pics_lock:
                     t = time.perf_counter()
-                    VisualizeAll(self.pics, self._snap, self._snap_evo)
+                    VisualizeAll(self.pics, self._snap, self._rows, self._snap_evo)
                     if self._perf is not None:
                         self._perf.add_draw(time.perf_counter() - t)
                     self.its = self._snap_its

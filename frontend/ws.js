@@ -7,9 +7,11 @@ import { clientId, renewClientId } from './api.js';
 const RETRY_MIN_MS = 500;
 const RETRY_MAX_MS = 5000;
 
-// handlers: hello() -> restore state for the first message; onOpen(); onClose();
-// onMessage(json); onPicture(header, blob or, for zoom v2 cells, bytes). Returns { send(msg) }.
-export function connectLive({ hello, onOpen, onClose, onMessage, onPicture }) {
+// handlers: hello() -> the fields of the first message ({restore, show}); onOpen(); onClose();
+// onMessage(json); onPicture(header, blob or, for zoom v2 cells, bytes); onBytes(kind, n):
+// each message's size as received (unpacked), kind 'world', 'zoom', 'stats' or 'other'.
+// Returns { send(msg) }.
+export function connectLive({ hello, onOpen, onClose, onMessage, onPicture, onBytes }) {
   let socket = null;
   let retry = RETRY_MIN_MS;
   const decoder = new TextDecoder();
@@ -24,12 +26,13 @@ export function connectLive({ hello, onOpen, onClose, onMessage, onPicture }) {
     socket.binaryType = 'arraybuffer';
     socket.onopen = () => {
       retry = RETRY_MIN_MS;
-      send({ type: 'hello', restore: hello() });
+      send({ type: 'hello', ...hello() });
       onOpen();
     };
     socket.onmessage = (e) => {
       if (typeof e.data === 'string') {
         const msg = JSON.parse(e.data);
+        onBytes?.(msg.type === 'stats' ? 'stats' : 'other', e.data.length); // ASCII: chars = bytes
         if (msg.type === 'new_id') {
           // another tab uses our id (a duplicated tab copies sessionStorage)
           renewClientId();
@@ -42,6 +45,7 @@ export function connectLive({ hello, onOpen, onClose, onMessage, onPicture }) {
       // uint32 LE header length, JSON header, image bytes
       const n = new DataView(e.data).getUint32(0, true);
       const header = JSON.parse(decoder.decode(new Uint8Array(e.data, 4, n)));
+      onBytes?.(header.kind, e.data.byteLength);
       const body = new Uint8Array(e.data, 4 + n);
       // zoom v2 sends cell records, the rest are pictures
       onPicture(header, header.fmt === 'cells' ? body : new Blob([body], { type: `image/${header.fmt}` }));

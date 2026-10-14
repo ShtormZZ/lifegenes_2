@@ -48,6 +48,18 @@ def test_dna_stats(client):
     assert client.get("/api/dna-stats?stage=old").status_code == 422
 
 
+def test_stats_history(client):
+    h = client.get("/api/stats/history/2").json()
+    assert (h["every"], h["period"]) == (2500, 2) and "cells" in h["graphs"]
+    assert client.get("/api/stats/history/3").status_code == 404
+
+
+def test_http_answers_are_compressed(client):
+    # a graph history was ~100 KB of JSON (2026-10-07)
+    r = client.get("/app.js", headers={"Accept-Encoding": "gzip"})
+    assert r.status_code == 200 and r.headers["content-encoding"] == "gzip"
+
+
 def test_species(client):
     data = client.get("/api/info/species").json()
     assert int(data["combinations"]) > 10 ** 32
@@ -59,6 +71,7 @@ def test_status_and_step(client):
     assert st["ready"] and not st["running"]
     st2 = client.post("/api/control/step").json()
     assert st2["its"] == st["its"] + 1
+    assert "stats" in st and "stats" not in st2   # the page gets them over the WebSocket
     assert set(st2["indicators"]) == {"season", "flow", "no_viruses", "gravity", "no_predators", "errors"}
 
 
@@ -93,7 +106,7 @@ def test_frame_headers(client):
 
 def test_view_modes_and_no_rest_for_changing_the_view(client):
     modes = client.get("/api/view").json()
-    assert len(modes["world"]) == 11 and len(modes["zoom"]) == 3
+    assert len(modes["world"]) == 8 and len(modes["zoom"]) == 3
     # the view lives in the WebSocket session now (test_ws.py)
     assert client.put("/api/view", json={"type": "world", "subtype": 5}).status_code == 405
     for method, path in (("post", "/api/view/click"), ("put", "/api/inspect"), ("delete", "/api/cell")):

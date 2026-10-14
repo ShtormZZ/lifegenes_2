@@ -584,7 +584,7 @@ def _wound(EnvO, EnvCO, EnvBI, V, x, y, d):
     """Another cell takes d Health from the cell V at (x, y); V dies when it runs out."""
     V.Life = V.Life - d
     if V.Life <= 0:
-        FLAGS_SetAttack(V, True)  # marks the kill (view 7)
+        FLAGS_SetAttack(V, True)  # marks the kill (World cruelty counts it)
         BIO_EraseCellMassToEnv(EnvO, EnvCO, EnvBI, V.Mass, x, y)
         BIO_EraseCell(V)
         V.Actions = 55
@@ -721,19 +721,19 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                 DefO = u8(P.BioDef + 5)
                 DefBioD = P.BioDef
                 Enrgy -= 3
-            elif d6 == 3:
-                DefCO = u8(P.BioDef + 2)
-                DefO = u8(P.BioDef + 2)
+            elif d6 == 3:  # +3, +3 (user decision, 2026-10-05; was +2, +2)
+                DefCO = u8(P.BioDef + 3)
+                DefO = u8(P.BioDef + 3)
                 DefBioD = P.BioDef
                 Enrgy -= 3
             elif d6 == 4:
                 DefCO = P.BioDef
                 DefO = P.BioDef
-                DefBioD = u8(P.BioDef + 2)
+                DefBioD = u8(P.BioDef + 3)  # user decision, 2026-10-05; was +2
                 Enrgy -= 3
-            elif d6 == 5:
-                DefCO = u8(P.BioDef + 1)
-                DefO = u8(P.BioDef + 1)
+            elif d6 == 5:  # +2, +2, +1 (user decision, 2026-10-05; was +1, +1, +1)
+                DefCO = u8(P.BioDef + 2)
+                DefO = u8(P.BioDef + 2)
                 DefBioD = u8(P.BioDef + 1)
                 Enrgy -= 3
             elif d6 == 6:
@@ -761,10 +761,10 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                 DefO = 200
                 DefBioD = 200
                 Enrgy -= 20
-            if DNA_HaveAdultModule(Bio, 5):
+            if DNA_HaveAdultModule(Bio, 5):  # BIOD +2 (user decision, 2026-10-05; was +3)
                 DefCO = u8(DefCO + 3)
                 DefO = u8(DefO + 3)
-                DefBioD = u8(DefBioD + 3)
+                DefBioD = u8(DefBioD + 2)
 
             # birth energy
             ModNum = DNA_CountAdultModules(Bio)
@@ -810,8 +810,8 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
 
             isAttacked = FLAGS_GetAttack(Bio)
 
-            if DNA_HaveAlltimeModule(Bio, 63):  # free sensors
-                Enrgy -= 8
+            if DNA_HaveAlltimeModule(Bio, 63):  # free sensors (user decision, 2026-10-06; was 8)
+                Enrgy -= 4
             if DNA_HaveAlltimeModule(Bio, 64):  # cuckoo (user decision, 2026-09-29)
                 Enrgy -= 2
 
@@ -960,19 +960,19 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                     Enrgy -= Bio.Mass
                 elif c13 == 2:  # protection from viruses
                     Enrgy -= Bio.Mass
-                elif c13 == 3:
-                    DefCO = u8(DefCO + 5)
+                elif c13 == 3:  # 3, 4: +8 (user decision, 2026-10-05; was +5)
+                    DefCO = u8(DefCO + 8)
                     Enrgy -= 2
                 elif c13 == 4:
-                    DefO = u8(DefO + 5)
+                    DefO = u8(DefO + 8)
                     Enrgy -= 2
                 elif c13 == 5:
                     DefBioD = u8(DefBioD + 5)
                     Enrgy -= 3
-                elif c13 == 6:
+                elif c13 == 6:  # BIOD +5 (user decision, 2026-10-05; was +10)
                     DefCO = u8(DefCO + 10)
                     DefO = u8(DefO + 10)
-                    DefBioD = u8(DefBioD + 10)
+                    DefBioD = u8(DefBioD + 5)
                     Enrgy -= 8
                 elif c13 == 7:
                     Shock = -3
@@ -998,10 +998,10 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                 elif c13 == 12:
                     MoveDiscount += 10
                     Enrgy -= 2
-                elif c13 == 13:
+                elif c13 == 13:  # BIOD +3 (user decision, 2026-10-05; was +5)
                     DefCO = u8(DefCO + 5)
                     DefO = u8(DefO + 5)
-                    DefBioD = u8(DefBioD + 5)
+                    DefBioD = u8(DefBioD + 3)
                     MoveDiscount += 3
                     Shock = -2
                     Enrgy -= 10
@@ -1021,6 +1021,14 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                     if NoFood and Bio.LifeCount < DAge:
                         Hibernate = True
                         Enrgy -= 5
+                # 18, 19: small cells with no food move far cheaper, to look for it; free
+                # (user decision, 2026-10-06). 30 is the default BIOMoveEn: a free move
+                elif c13 == 18:
+                    if NoFood and Bio.Mass < 3:
+                        MoveDiscount += 30
+                elif c13 == 19:
+                    if NoFood and Bio.Mass < 5:
+                        MoveDiscount += 20
 
             # --- adult modules ---
             if Mature and ModNum > 0:
@@ -1043,7 +1051,7 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                         if DefO < 200:
                             DefO = u8(DefO + P.BioDef)
                         if DefBioD < 200:
-                            DefBioD = u8(DefBioD + P.BioDef)
+                            DefBioD = u8(DefBioD + 5)  # user decision, 2026-10-05; was +BioDef
                     elif modn == 6:
                         DAge += P.BIOModEnergy + 3
                     elif modn == 7:
@@ -1076,7 +1084,7 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                                 Shock += pas_round(ETemp - 10) * 2
                             DefCO = u8(DefCO + 10)
                             DefO = u8(DefO + 10)
-                            DefBioD = u8(DefBioD + 10)
+                            DefBioD = u8(DefBioD + 5)  # user decision, 2026-10-05; was +10
                             DAge += 25
                     elif modn == 18:
                         if ETemp >= 30:
@@ -1235,7 +1243,7 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                             DAge += P.BIOModEnergy
                     elif modn == 43:  # long life with low metabolism
                         if Bio.DNA[3] == 0:
-                            DAge += 100
+                            DAge += 40  # user decision, 2026-10-06; was +100
                         if Bio.DNA[3] == 1:
                             DAge += 20
                     # 44: food choice (O or CO) on maturity; 45: BIOD 1/2 choice
@@ -1507,22 +1515,39 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
             # 9 gemmation or fission, 10 virus, 11 conditional gemmation, 12 conditional fission,
             # 13 gemmation if Memory, 14 fission if Memory
             if Bio.Mass > 2:
-                # virus
+                # --- virus (reproduction 10) ---
+                # A virus does not divide: it infects a living neighbour and turns it into a
+                # copy of itself, giving it 1 of its own Mass. It needs Mass > 2 (above), more
+                # than 10 Energy and 2 Health, and viruses allowed in the world settings. The
+                # infection itself costs it no Energy. Outcomes, in order of the checks:
+                #   1. the victim is protected (26 / child 2) or is a virus: nothing happens;
+                #   2. the victim kills the virus (adult 66 or 34);
+                #   3. a healthy victim fights it off (1 of 2);
+                #   4. the victim dies at once (BIOVirusVictimDeathChance %);
+                #   5. otherwise the victim becomes a virus.
                 if Bio.DNA[4] == 10 and P.isViruses and Bio.Energy > 10 and Bio.Life > 1:
+                    # a living neighbour that is not new in this iteration (isUsed skips new
+                    # ones), the preferred direction (gene 7) first; 0: nobody around
                     pos = LookForNearLife(BioMass, x, y, likepos, napr, q)
                     if pos > 0:
                         ypos = GetY(y, pos)
                         xpos = GetX(x, pos)
-                        V = BioMass[xpos, ypos]
-                        # leave cells protected from viruses alone
+                        V = BioMass[xpos, ypos]  # the victim, changed in place
+                        # zzz: the infection still goes on. Off for cells protected from
+                        # viruses: adult module 26 when mature, child module 2 when young.
                         zzz = (not DNA_IsAntiVirus(V)) and not FLAGS_GetIsNew(V)
+                        # Adult module 66 (mature victim): the virus dies (`dead`: erased at
+                        # the end of its turn, its mass to the environment), the victim pays
+                        # 3 Health and may die of it too (_wound).
                         if zzz and DNA_CheckAdultModule(V, 66):
                             zzz = False
                             dead = True
                             FLAGS_SetAttack(V, True)
-                            Bio.Actions = pos + 20
-                            V.Actions = 51
+                            Bio.Actions = pos + 20  # 21..24: an infection towards pos (zoom)
+                            V.Actions = 51          # 51, 52: infected (zoom)
                             _wound(EnvO, EnvCO, EnvBI, V, xpos, ypos, 3)
+                        # Adult module 34 (mature victim with more than 20 Energy): the virus
+                        # dies, the victim pays 20 Energy. With less Energy 34 does not work.
                         if zzz and DNA_CheckAdultModule(V, 34) and V.Energy > 20:
                             V.Energy = V.Energy - 20
                             FLAGS_SetAttack(V, True)
@@ -1530,9 +1555,13 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                             zzz = False
                             Bio.Actions = pos + 20
                             V.Actions = 51
+                        # another virus is not infected again
                         if zzz:  # and not our own kind
                             zzz = V.DNA[4] != 10
-                        if zzz and V.Life == V.Mass:
+                        # A victim with full Health (Life = Mass) fights back with chance 1 of
+                        # 2: the virus loses 1 Health, the victim 1 Health (and may die of it),
+                        # and the attack fails. Otherwise the infection goes on, nobody hurt.
+                        if zzz and V.Life == V.Mass:  # attack may fail
                             zzz = pas_random(2) == 0
                             if not zzz:
                                 Bio.Life -= 1
@@ -1543,38 +1572,56 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
 
                         # Delphi bug #8 (fixed): Delphi infected the victim even when zzz was
                         # False (protected, fought off or already a virus).
+                        # The victim dies at once with chance BIOVirusVictimDeathChance % (20 by
+                        # default): its whole mass goes to the environment, the virus gets
+                        # nothing and stays as it was.
                         if zzz and pas_random(100) < P.BIOVirusVictimDeathChance:
-                            FLAGS_SetAttack(V, True)
+                            FLAGS_SetAttack(V, True)  # the kill mark (World cruelty)
                             BIO_EraseCellMassToEnv(EnvO, EnvCO, EnvBI, V.Mass, xpos, ypos)
                             BIO_EraseCell(V)
-                            V.Actions = 55
+                            V.Actions = 55            # killed (zoom)
+                        # The infection: the victim stays where it is with its own Health, age
+                        # (LifeCount), Mature flag, memory and food type, and gets the virus's
+                        # genes, so it is a virus from now on.
                         elif zzz:
-                            isBirth = True
+                            isBirth = True  # sensor 86 (Has given birth) of the virus
                             Bio.Actions = pos + 20
                             V.EvoTree = Bio.EvoTree  # evolution tree
                             # the virus itself moves over
                             Bio.Mass -= 1
                             V.Mass += 1
+                            # New in this iteration: if its turn is still ahead, it skips it,
+                            # and the other cells (hunters, viruses, neighbours' modules) leave
+                            # it alone until the next iteration. The attack flag is cleared: an
+                            # infection is not a kill.
                             FLAGS_SetIsNew(V, True)
                             FLAGS_SetAttack(V, False)
                             V.Actions = 52
-                            V.Energy = pas_div(V.Energy, 2)
+                            V.Energy = pas_div(V.Energy, 2)  # half its Energy is lost
                             # write own DNA except food type
+                            # Genes 3..DNAMax are copied, each but with chance 1 of 400: that one
+                            # keeps the victim's value, which counts as a mutation (zzz now
+                            # means "the copy differs from the virus").
                             zzz = False
                             for k in range(3, DNAMax + 1):
                                 if pas_random(400) == 0:
                                     zzz = True
                                 else:
                                     V.DNA[k] = Bio.DNA[k]
+                            # gene 2 (food) stays the victim's, except the Doomsday virus's
                             if Bio.DNA[2] == 99:
                                 V.DNA[2] = 99
+                            # then a mutation with chance 1 of `mut`, as at birth
                             mut = _mutation_rate(P, Bio)
                             if pas_random(mut) == 1:  # accelerated mutations
                                 if _mutate(P, V):
                                     zzz = True
+                            # a copy that differs is one step further on the evolution tree
                             if zzz:
                                 V.EvoTree += 1
-                            V.DNA[1] = BIO_SetCommonDNA(V)
+                            V.DNA[1] = BIO_SetCommonDNA(V)  # the family mark from the new genes
+                            # the infection costs the new virus BIOVirusVictimLifeDec Health (2
+                            # by default); if that is all it had, it dies now (_wound)
                             _wound(EnvO, EnvCO, EnvBI, V, xpos, ypos, P.BIOVirusVictimLifeDec)
 
                 if (Bio.DNA[4] != 10 and Mature and Bio.Energy >= EBorn
@@ -1814,8 +1861,9 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                 # the condition of 1..3, 4..6 and 13..15 by the place in the group: Sensor 3,
                 # Decision 1, Decision 2 (as 7, 11, 12 for death)
                 if 1 <= e12 <= 3:  # shed mass
+                    # above twice the mature mass (user decision, 2026-10-05; was above it)
                     if (_emergency_condition(e12 - 1, Sensor, Memory, MsgRcvd, Bio.DNA[10], Bio.DNA[11])
-                            and Bio.Mass > P.BIOMatureAge):
+                            and Bio.Mass > P.BIOMatureAge * 2):
                         Bio.Mass -= 1
                         Bio.Life -= 1
                         Bio.Energy = Bio.Energy + pas_div(P.BIOEX, 3)

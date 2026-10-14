@@ -7,10 +7,11 @@ and the zoom frames blend with the previous picture.
 
 The world is shared by all clients, the view is not: every client has its own `View`
 (mode, zoom window, selected cell). The world view pictures are the same for everybody,
-so all 11 modes are drawn at once (`VisualizeAll`) in a background thread from a snapshot
-of the world (`ExtractSnapshot`, see frames.py). They are drawn one pixel per cell
-(shape [EnvY, EnvX, 3], where the trails live); the served picture averages each
-SCALE x SCALE block (`Downsample`). Each client marks its selected cell over it.
+so all 8 modes are drawn at once (`VisualizeAll`) in a background thread from a snapshot
+of the world (`ExtractSnapshot`, see frames.py). They are drawn one pixel per cell, where
+the trails live, x-major like the world (shape [EnvX, EnvY, 3]: written in the order the
+snapshot is read, see VisualizeAll); the served picture averages each SCALE x SCALE block
+(`Downsample`, which also turns it into rows). Each client marks its selected cell over it.
 
 The zoom is a window of its own (in Delphi it replaced the world picture): ZoomW x ZoomH
 cells, 11 x 11 pixels each, drawn into the client's `View.pic` from a copy of the window.
@@ -33,7 +34,7 @@ from .constants import (BIOCOLOR_B, BIOCOLOR_BS1, BIOCOLOR_BS2, BIOCOLOR_G, BIOC
                         EnvX, EnvY)
 from .helpers import (BIO_LifeIsLow, DecodedColor, FLAGS_GetAttack, FLAGS_GetIsNew,
                       FLAGS_GetMature, FLAGS_GetMemory, GetActionPixIn1, GetActionPixIn2,
-                      GetActionPixIn3, GetActionPixIn4, GetActionPixOut, MSG_GetMessageIn)
+                      GetActionPixIn3, GetActionPixIn4, GetActionPixOut)
 from .pascal import pas_div, pas_trunc
 from .zoom2 import CELL_DTYPE, N_EVENT_BYTES, AccumulateEvents, PackCells
 
@@ -47,12 +48,15 @@ SCALE = EnvX // PicW
 assert (EnvX, EnvY) == (SCALE * PicW, SCALE * PicH)
 ZOOM = 11                                   # zoomed cell size in pixels
 MAX_FRAMES = 10                             # super slow motion
+# Delphi also had Messages, Memory and Wars (5..7), removed to save drawing time (user
+# decision, 2026-10-05): the zoom window shows messages and attacks of each cell.
 WORLD_MODES = ("Environment view", "Biology view (food type+mass)", "Biology view (simple)",
-               "Biology view (adult module 1)", "Biology view (adult module 2)", "Messages",
-               "Memory", "Wars", "Reproduction", "Evolution tree", "Sensor usage")
+               "Biology view (adult module 1)", "Biology view (adult module 2)", "Reproduction",
+               "Evolution tree", "Sensor usage")
 ZOOM_MODES = ("Fast motion", "Slow motion", "Super slow motion")
 ZOOM_VIS = ("v1", "v2")     # v1: Delphi's frames drawn here; v2: cell data drawn by the browser
 N_WORLD_MODES = len(WORLD_MODES)
+FRAMES_SHAPE = (N_WORLD_MODES, EnvX, EnvY, 3)   # all world views, one pixel per cell
 
 
 # --- RNG for the cell jitter --------------------------------------------------------
@@ -552,8 +556,6 @@ def Vis_DrawCell_Mov(B, ConstDNAAge, rng, cell):
 
 SNAP_DTYPE = np.dtype([
     ("free", np.bool_),
-    ("BioFlags", np.uint8),
-    ("Messages", np.uint8),
     ("Food", np.uint8),          # DNA[2]
     ("Birth", np.uint8),         # DNA[4]
     ("Mod1", np.uint8),          # DNA[14]
@@ -580,12 +582,10 @@ def ExtractSnapshot(snap, BioMass, EnvO, EnvCO, EnvBI):
             B = BioMass[i, j]
             S = snap[i, j]
             S.free = B.free
-            S.BioFlags = B.BioFlags
             S.EnvBI = EnvBI[i, j]
             S.EnvCO = EnvCO[i, j]
             S.EnvO = EnvO[i, j]
             if not B.free:
-                S.Messages = B.Messages
                 S.Food = B.DNA[2]
                 S.Birth = B.DNA[4]
                 S.Mod1 = B.DNA[14]
@@ -598,6 +598,34 @@ def ExtractSnapshot(snap, BioMass, EnvO, EnvCO, EnvBI):
                 S.Mass = B.Mass
                 S.Energy = B.Energy
                 S.EvoTree = B.EvoTree
+
+
+def ExtractRows(rows, envp):
+    """Copy the light and temperature of each world row into `rows` ([EnvY+1, 2] float32):
+    the background of the world views, with the snapshot."""
+    rows[:, 0] = envp[0]["EnvSun"]
+    rows[:, 1] = envp[0]["EnvTemp"]
+
+
+# The background of the world views but the Environment view, where no cell is: up to
+# BG_PART of full brightness each for the chemicals (the Environment view's colour), the
+# light (yellow) and the temperature (white), on fixed scales (the settings' ranges), so
+# the seasons show. Cells are at least CELL_MIN_BRIGHT in their brightest channel, above
+# the background (user decision, 2026-10-06).
+BG_PART = 25                    # 10 % of 255
+BG_SUN_FULL = 20.0              # light of the full yellow part
+BG_TEMP_FULL = 40.0             # temperature of the full white part
+CELL_MIN_BRIGHT = 100
+
+
+@njit(**_JIT)
+def _row_parts(rows):
+    """The yellow and white parts of each row's background ([EnvY+1, 2], 0..BG_PART)."""
+    parts = np.zeros((EnvY + 1, 2), np.int64)
+    for j in range(1, EnvY + 1):
+        parts[j, 0] = np.int64(BG_PART * min(max(rows[j, 0] / BG_SUN_FULL, 0.0), 1.0))
+        parts[j, 1] = np.int64(BG_PART * min(max(rows[j, 1] / BG_TEMP_FULL, 0.0), 1.0))
+    return parts
 
 
 MASS_BINS = 4096                # WorldNorm's mass histogram; heavier cells go to the last bin
@@ -619,7 +647,10 @@ def _percentile_bin(hist, n, pct):
     return hist.shape[0] - 1
 
 
-@njit(**_JIT)
+NORM_STRIPS = 32               # WorldNorm counts in this many strips of columns at once
+
+
+@njit(parallel=True, **_JIT)
 def WorldNorm(snap):
     """What the Environment and Biology (food type+mass) views are relative to now:
     - the amount that ENV_PERCENTILE % of all chemical values (BIOD, CO and O together)
@@ -628,19 +659,27 @@ def WorldNorm(snap):
     - the mass that MASS_PERCENTILE % of the living cells do not exceed (the largest mass
       is a few giants: relative to it nearly the whole picture was dark).
     Both are at least 1: traces of chemicals are not stretched to full brightness.
-    Not in Delphi, which used fixed scales (user decision, 2026-09-26)."""
-    env = np.zeros(ENV_BINS, np.int64)
-    mass = np.zeros(MASS_BINS, np.int64)
-    cells = 0
-    for i in range(1, EnvX + 1):
-        for j in range(1, EnvY + 1):
-            B = snap[i, j]
-            for v in (B.EnvBI, B.EnvCO, B.EnvO):
-                k = np.int64(v / ENV_BIN) if v > 0 else 0
-                env[min(k, ENV_BINS - 1)] += 1
-            if not B.free:
-                mass[min(max(np.int64(B.Mass), 0), MASS_BINS - 1)] += 1
-                cells += 1
+    Not in Delphi, which used fixed scales (user decision, 2026-09-26).
+    Each strip of columns has histograms of its own, added up at the end (2026-10-05:
+    counted in one thread it took a third of the drawing)."""
+    env_s = np.zeros((NORM_STRIPS, ENV_BINS), np.int64)
+    mass_s = np.zeros((NORM_STRIPS, MASS_BINS), np.int64)
+    cells_s = np.zeros(NORM_STRIPS, np.int64)
+    for s in prange(NORM_STRIPS):
+        env = env_s[s]
+        mass = mass_s[s]
+        for i in range(1 + s * EnvX // NORM_STRIPS, 1 + (s + 1) * EnvX // NORM_STRIPS):
+            for j in range(1, EnvY + 1):
+                B = snap[i, j]
+                for v in (B.EnvBI, B.EnvCO, B.EnvO):
+                    k = np.int64(v / ENV_BIN) if v > 0 else 0
+                    env[min(k, ENV_BINS - 1)] += 1
+                if not B.free:
+                    mass[min(max(np.int64(B.Mass), 0), MASS_BINS - 1)] += 1
+                    cells_s[s] += 1
+    env = env_s.sum(axis=0)
+    mass = mass_s.sum(axis=0)
+    cells = cells_s.sum()
     # the lower edge of the bin: the amount at the percentile, rounded down (by < ENV_BIN)
     me = max(_percentile_bin(env, 3 * EnvX * EnvY, ENV_PERCENTILE) * ENV_BIN, 1.0)
     mm = max(_percentile_bin(mass, cells, MASS_PERCENTILE), 1)
@@ -655,29 +694,48 @@ def _rel_byte(v, vmax):
     return min(np.int64(v * 255.0 / vmax), 255)
 
 
+@njit(inline="always", **_JIT)
+def _fade(old, bg):
+    """A trail pixel channel one step closer to the background: 80 % of the difference
+    stays (Delphi: 80 % of the old pixel, fading to black). Truncated toward 0, so it
+    reaches the background."""
+    return bg + pas_div(80 * (np.int64(old) - bg), 100)
+
+
+@njit(inline="always", **_JIT)
+def _lift(R, G, Bl):
+    """A cell colour scaled up, hue kept, until its brightest channel is at least
+    CELL_MIN_BRIGHT: above the background."""
+    m = max(R, G, Bl)
+    if m >= CELL_MIN_BRIGHT:
+        return R, G, Bl
+    if m <= 0:
+        return CELL_MIN_BRIGHT, CELL_MIN_BRIGHT, CELL_MIN_BRIGHT
+    return R * CELL_MIN_BRIGHT // m, G * CELL_MIN_BRIGHT // m, Bl * CELL_MIN_BRIGHT // m
+
+
 # Inlined: a call that passes arrays costs a reference-count round trip per pixel.
 @njit(inline="always", **_JIT)
-def _small_px(pic, snap, i, j, subtype, EvolutionMax, norm):
+def _small_px(pic, snap, i, j, subtype, EvolutionMax, norm, er, eg, eb, bgr, bgg, bgb):
     """Pixel of world cell (i, j) in world view `subtype`. Delphi: Unit1.pas,
-    TForm1.VisualizeSmall (the body of its loop). `norm` comes from WorldNorm.
+    TForm1.VisualizeSmall (the body of its loop). `norm` comes from WorldNorm; (er, eg, eb)
+    is the cell's Environment view colour and (bgr, bgg, bgb) its background (_world_px).
 
     Delphi also paints the selected cell white here. The picture is shared by all
     clients now, so each client marks its own cell over the picture instead.
     """
-    row = j - 1
-    col = i - 1
+    x = i - 1
+    y = j - 1
     B = snap[i, j]
     if subtype == 0:
-        # Delphi: Trunc(v)*4 up to 63, else 255. Here relative to the amounts in the
-        # world now, one scale for all three (WorldNorm); more is 255.
-        pic[row, col, 0] = _rel_byte(B.EnvBI, norm[0])
-        pic[row, col, 1] = _rel_byte(B.EnvCO, norm[0])
-        pic[row, col, 2] = _rel_byte(B.EnvO, norm[0])
+        pic[x, y, 0] = er
+        pic[x, y, 1] = eg
+        pic[x, y, 2] = eb
         return
-    # blur: what was drawn before fades out
-    pic[row, col, 0] = (80 * np.int64(pic[row, col, 0])) // 100
-    pic[row, col, 1] = (80 * np.int64(pic[row, col, 1])) // 100
-    pic[row, col, 2] = (80 * np.int64(pic[row, col, 2])) // 100
+    # blur: what was drawn before fades to the background
+    pic[x, y, 0] = _fade(pic[x, y, 0], bgr)
+    pic[x, y, 1] = _fade(pic[x, y, 1], bgg)
+    pic[x, y, 2] = _fade(pic[x, y, 2], bgb)
     if not B.free:
         R = 0
         G = 0
@@ -692,13 +750,16 @@ def _small_px(pic, snap, i, j, subtype, EvolutionMax, norm):
                 G = 240
                 Bl = 220
             # Delphi: min(20 + Mass * 5, 100). Here relative to the mass of the heavy
-            # cells now (WorldNorm): 20 % to 100 %, heavier ones 100 % too.
-            tt = 20 + pas_div(80 * min(max(np.int64(B.Mass), 0), norm[1]), norm[1])
+            # cells now (WorldNorm): 40 % (20 % before the background, 2026-10-06) to
+            # 100 %, heavier ones 100 % too.
+            tt = 40 + pas_div(60 * min(max(np.int64(B.Mass), 0), norm[1]), norm[1])
             R = pas_div(tt * R, 100)
             G = pas_div(tt * G, 100)
             Bl = pas_div(tt * Bl, 100)
         elif subtype == 2:  # simple: age and energy
-            tt = min(10 + np.int64(B.LifeCount) * 2, 100)
+            # Delphi: min(10 + LifeCount * 2, 100); from 40 % over the background
+            # (2026-10-06), still 100 % at the age of 45
+            tt = min(40 + pas_div(np.int64(B.LifeCount) * 4, 3), 100)
             G = pas_div(tt * 220, 100)
             Bl = pas_div(tt * 220, 100)
             tt = min(tt + pas_div(np.int64(B.Energy), 10), 100)
@@ -711,41 +772,23 @@ def _small_px(pic, snap, i, j, subtype, EvolutionMax, norm):
             R = np.int64(MODCOLOR_R[B.Mod2])
             G = np.int64(MODCOLOR_G[B.Mod2])
             Bl = np.int64(MODCOLOR_B[B.Mod2])
-        elif subtype == 5:  # messages
-            R = 50 + MSG_GetMessageIn(B) * 12
-            G = R
-            Bl = 50
-        elif subtype == 6:  # memory
-            R = 250 if FLAGS_GetMemory(B) else 50
-            Bl = R
-            G = 50
-        elif subtype == 7:  # wars
-            f = B.Food if B.Food < 7 else 7
-            R = np.int64(BIOCOLOR_R[f]) // 4
-            G = np.int64(BIOCOLOR_G[f]) // 4
-            Bl = np.int64(BIOCOLOR_B[f]) // 4
-            if FLAGS_GetAttack(B):
-                R = 200
-            if B.Birth == 10 and FLAGS_GetIsNew(B):
-                R = 0
-                G = 240
-                Bl = 220
-        elif subtype == 8:
+        elif subtype == 5:  # reproduction
             R = np.int64(BIRTHCOLOR_R[B.Birth])
             G = np.int64(BIRTHCOLOR_G[B.Birth])
             Bl = np.int64(BIRTHCOLOR_B[B.Birth])
-        elif subtype == 9:  # evolution tree height
+        elif subtype == 6:  # evolution tree height
+            # Delphi: 25 + height * 230 / max; from 100 over the background (2026-10-06)
             if EvolutionMax > 0:
-                tt = min(pas_div(np.int64(B.EvoTree) * 230, EvolutionMax) + 25, 255)
+                tt = min(pas_div(np.int64(B.EvoTree) * 155, EvolutionMax) + 100, 255)
             else:
                 # Delphi bug #20 (fixed): division by zero before the first
                 # DoStat (EvolutionMax = 0); the tree is drawn as height 0.
-                tt = 25
+                tt = 100
             R = tt // 4
             G = tt // 3
             Bl = tt
-        elif subtype == 10:  # sensor usage
-            tt = 50
+        else:  # 7: sensor usage
+            tt = 100                # Delphi: 50; brighter over the background (2026-10-06)
             for v in (B.Sens1, B.Sens2, B.Sens3, B.Sens4):
                 if 1 <= v <= 100:
                     tt += 30
@@ -758,44 +801,65 @@ def _small_px(pic, snap, i, j, subtype, EvolutionMax, norm):
             R = min(tt // 2, 255)
             G = R
             Bl = min(tt, 255)
-        pic[row, col, 0] = R & 0xFF
-        pic[row, col, 1] = G & 0xFF
-        pic[row, col, 2] = Bl & 0xFF
+        R, G, Bl = _lift(R, G, Bl)
+        pic[x, y, 0] = R & 0xFF
+        pic[x, y, 1] = G & 0xFF
+        pic[x, y, 2] = Bl & 0xFF
 
-    if subtype == 7 and B.free and FLAGS_GetAttack(B):
-        pic[row, col, 0] = 255
+
+@njit(inline="always", **_JIT)
+def _world_px(snap, parts, i, j, norm):
+    """The Environment view colour of world cell (i, j) and its background in the other
+    views: (er, eg, eb, bgr, bgg, bgb). Once per cell, for all the views."""
+    B = snap[i, j]
+    # Delphi: Trunc(v)*4 up to 63, else 255. Here relative to the amounts in the
+    # world now, one scale for all three (WorldNorm); more is 255.
+    er = _rel_byte(B.EnvBI, norm[0])
+    eg = _rel_byte(B.EnvCO, norm[0])
+    eb = _rel_byte(B.EnvO, norm[0])
+    sun = parts[j, 0]
+    temp = parts[j, 1]
+    return (er, eg, eb, er * BG_PART // 255 + sun + temp, eg * BG_PART // 255 + sun + temp,
+            eb * BG_PART // 255 + temp)
 
 
 @njit(**_JIT)
-def VisualizeSmall(pic, snap, subtype, EvolutionMax):
-    """World view `subtype`, one pixel per cell, from a snapshot. Delphi: Unit1.pas,
-    TForm1.VisualizeSmall.
+def VisualizeSmall(pic, snap, rows, subtype, EvolutionMax):
+    """World view `subtype`, one pixel per cell (`pic`: [EnvX, EnvY, 3]), from a
+    snapshot and its rows (ExtractRows). Delphi: Unit1.pas, TForm1.VisualizeSmall.
 
     The picture covers the whole world, so Delphi's window offset (V_XWin, V_YWin) is 0.
     Columns run in the outer loop (Delphi: rows) to read the [x, y] grid in order; no
     pixel depends on another, so the order does not change the picture.
     """
     norm = WorldNorm(snap)
+    parts = _row_parts(rows)
     for i in range(1, EnvX + 1):
         for j in range(1, EnvY + 1):
-            _small_px(pic, snap, i, j, subtype, EvolutionMax, norm)
+            er, eg, eb, bgr, bgg, bgb = _world_px(snap, parts, i, j, norm)
+            _small_px(pic, snap, i, j, subtype, EvolutionMax, norm, er, eg, eb, bgr, bgg, bgb)
 
 
 @njit(parallel=True, **_JIT)
-def VisualizeAll(pics, snap, EvolutionMax):
-    """All world view modes at once (pics[m] is mode m), in parallel over columns: what
-    VisualizeSmall draws for each mode."""
+def VisualizeAll(pics, snap, rows, EvolutionMax):
+    """All world view modes at once (pics[m] is mode m, [EnvX, EnvY, 3]), in parallel over
+    columns: what VisualizeSmall draws for each mode. The pictures are x-major like the
+    snapshot, so both are read and written in order: with [y, x] pictures every pixel
+    went to another cache line, and the drawing took 1.6 times as long (2026-10-05)."""
     norm = WorldNorm(snap)
+    parts = _row_parts(rows)
     for i in prange(1, EnvX + 1):
         for j in range(1, EnvY + 1):
+            er, eg, eb, bgr, bgg, bgb = _world_px(snap, parts, i, j, norm)
             for m in range(N_WORLD_MODES):
-                _small_px(pics[m], snap, i, j, m, EvolutionMax, norm)
+                _small_px(pics[m], snap, i, j, m, EvolutionMax, norm, er, eg, eb,
+                          bgr, bgg, bgb)
 
 
 @njit(**_JIT)
 def Downsample(src, dst):
-    """The picture from the full-size world view: each pixel is the rounded average of a
-    SCALE x SCALE block."""
+    """The picture ([PicH, PicW, 3], rows) from the full-size world view ([EnvX, EnvY, 3]):
+    each pixel is the rounded average of a SCALE x SCALE block."""
     n = SCALE * SCALE
     for row in range(PicH):
         for col in range(PicW):
@@ -803,7 +867,7 @@ def Downsample(src, dst):
                 s = 0
                 for dy in range(SCALE):
                     for dx in range(SCALE):
-                        s += np.int64(src[row * SCALE + dy, col * SCALE + dx, c])
+                        s += np.int64(src[col * SCALE + dx, row * SCALE + dy, c])
                 dst[row, col, c] = (s + n // 2) // n
 
 
@@ -1290,7 +1354,11 @@ def to_png(img):
     return buf.getvalue()
 
 
+# Method 4 (of 0..6) is the effort, not the quality: at q80 the picture looks as at method 0
+# and is ~16 % smaller, ~50 ms instead of ~13 ms to encode, once per version and view for
+# all clients. q60 made it visibly worse (user decision, 2026-10-07).
 WEBP_QUALITY = 80
+WEBP_METHOD = 4
 
 
 def to_webp(img):
@@ -1299,7 +1367,7 @@ def to_webp(img):
     if img.ndim == 4:
         img = img.reshape(-1, img.shape[2], 3)
     buf = io.BytesIO()
-    Image.fromarray(img, "RGB").save(buf, format="WEBP", quality=WEBP_QUALITY, method=0)
+    Image.fromarray(img, "RGB").save(buf, format="WEBP", quality=WEBP_QUALITY, method=WEBP_METHOD)
     return buf.getvalue()
 
 
@@ -1308,8 +1376,10 @@ def warm_up_render(world):
     down and every zoom mode."""
     snap = np.zeros((EnvX + 1, EnvY + 1), SNAP_DTYPE)
     ExtractSnapshot(snap, world.BioMass, world.EnvO, world.EnvCO, world.EnvBI)
-    pics = np.zeros((N_WORLD_MODES, EnvY, EnvX, 3), np.uint8)
-    VisualizeAll(pics, snap, 1)
+    rows = np.zeros((EnvY + 1, 2), np.float32)
+    ExtractRows(rows, world.envp)
+    pics = np.zeros(FRAMES_SHAPE, np.uint8)
+    VisualizeAll(pics, snap, rows, 1)
     Downsample(pics[0], np.zeros((PicH, PicW, 3), np.uint8))
     v = View()
     for mode in range(len(ZOOM_MODES)):

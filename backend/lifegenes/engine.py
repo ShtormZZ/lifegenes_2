@@ -65,7 +65,7 @@ class Client:
         self.message = ""                # Label7 caption of this client's own clicks
         self.message_at = 0.0
         self.seen = time.monotonic()
-        self.watching = False            # has a live connection and shows the page
+        self.watching = False            # has a live connection and shows the world picture
         self.fresh = True                # created, and not yet restored or connected
         self.connections = 0             # open WebSockets (hub.Session): at most one
 
@@ -235,10 +235,12 @@ class Engine:
         v = c.view
         return show_bio_info(self.sim.world, v.cell_x, v.cell_y) if v.cell_on else None
 
-    def status(self, cid=None, stats_version=None):
-        """Engine state, and the view and selected cell of client `cid`. The `stats` block
-        (Global Info pages and graph history) is added only when the client's
-        `stats_version` is outdated, to keep frequent polls small."""
+    def status(self, cid=None, stats_version=None, stats=False):
+        """Engine state, and the view and selected cell of client `cid`. With `stats`, the
+        `stats` block (Global Info pages and graph history) is added when the client's
+        `stats_version` is outdated, to keep frequent polls small. The page gets the stats
+        over the WebSocket: the answers to its commands leave them out (2026-10-07: each
+        click carried ~260 KB, and built them under the lock)."""
         c = self.client(cid)
         st = self._base_status()
         st["message"] = self.message_for(c)
@@ -249,24 +251,33 @@ class Engine:
             self._fill_world(st)
             st["view"] = c.view.state()
             st["cell"] = self._cell(c)
-            if stats_version != self.sim.stats.version:
+            if stats and stats_version != self.sim.stats.version:
                 st["stats"] = self.sim.stats.to_json()
         return st
 
-    def tick(self, stats_version, cids, want_stats=True):
-        """What the WebSocket hub pushes, taken under one lock: the shared status, the
-        stats if wanted and newer than `stats_version` (else None), and {cid: selected
-        cell}."""
+    def stats_history(self, k):
+        """Graph history `k` (stats.PERIODS) with its points."""
+        with self._lock:
+            return self.sim.stats.history_json(k)
+
+    def tick(self, cids, stats_wants=()):
+        """What the WebSocket hub pushes, taken under one lock: the shared status,
+        {cid: selected cell}, and the stats for the pages that show them. `stats_wants`
+        holds a (stats version, first history version) pair for each such page: the
+        version it has, and the history it has (None: none). Returns (status, cells,
+        {history version: stats.to_json(history version)}) with the stats for every page
+        whose version is not current."""
         st = self._base_status()
         if not self.ready:
-            return st, None, {}
+            return st, {}, {}
         with self._lock:
             self._fill_world(st)
-            stats = None
-            if want_stats and stats_version != self.sim.stats.version:
-                stats = self.sim.stats.to_json()
             cells = {cid: self._cell(self.client(cid)) for cid in cids}
-        return st, stats, cells
+            stats = {}
+            for known, since in stats_wants:
+                if known != self.sim.stats.version and since not in stats:
+                    stats[since] = self.sim.stats.to_json(since)
+        return st, cells, stats
 
     def frame(self, cid=None, fmt="webp", kind="world", mode=None):
         """(bytes, format, frame count, its) of client `cid`'s world picture (or world
@@ -444,7 +455,10 @@ class Engine:
         view = state.get("view") or {}
         try:
             if "world" in view:
-                v.set_world_mode(int(view["world"]["mode"]))
+                try:
+                    v.set_world_mode(int(view["world"]["mode"]))
+                except ValueError:  # a mode removed since (2026-10-05): the first one
+                    pass
             z = view.get("zoom")
             if z:
                 v2 = z.get("vis") == "v2"

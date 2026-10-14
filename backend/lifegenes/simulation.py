@@ -31,9 +31,7 @@ from .life import Iteration, IterationReset, LifeMove
 from .pascal import pas_random, pas_round, seed_rng
 from .perf import SIM_PHASES
 from .state import World
-from .stats import Stats
-
-STAT_EVERY = 50  # WorkFlow: `Its mod 50 = 0` -> DoStat
+from .stats import STAT_EVERY, Stats
 
 
 def quadrants():

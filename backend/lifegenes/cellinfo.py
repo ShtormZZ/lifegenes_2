@@ -281,7 +281,9 @@ def _adult_module_text(v, P, mbz):
         2: f"Generates extra Energy by Light (+ {me * 2} Energy per every Light more than 9)",
         3: "Predator and poison resistance",
         4: "Sleep if no energy (an Energy deficit down to -20 costs no Health)",
-        5: f"Extra all chemical resistance (+3 from birth, +{int(P['BioDef'])} when adult)",
+        # 5, 17: less against BIOD (user decision, 2026-10-05)
+        5: ("Extra chemical resistance (from birth +3 CO and O, +2 BIOD; adult also "
+            f"+{int(P['BioDef'])} CO and O, +5 BIOD)"),
         6: f"Extra lifetime(+{me + 3} Lifetime)",
         7: f"Extra lifetime and energy (+3 Lifetime; +{me} Energy)",
         8: (f"Infinite lifetime for Energy (after Max. Age, when fed: -{me * 3} Energy per "
@@ -297,7 +299,8 @@ def _adult_module_text(v, P, mbz):
         15: f"Generates extra Energy if BIOD greater than {bio_def} (+{me * 3} Energy)",
         16: f"Generates extra Energy if CO,O,BIOD greater than {bio_def - 2} (+{me * 5} Energy)",
         17: ("Cold adaptation: Min. temperature -5 (from birth). Adult with Metabolism up to "
-             "x1,5: +25 Lifetime, +10 all chemical resistance, 2 Shock per degree above 10"),
+             "x1,5: +25 Lifetime, +10 CO and O, +5 BIOD chemical resistance, 2 Shock per "
+             "degree above 10"),
         18: f"If temperature is 30 or greater, then +{me * 5} Energy, -5 Lifetime",
         # 19, 20: user decision, 2026-09-28 (Delphi: -3 ModEnergy and -1 Health; -6 ModEnergy
         # and -2 Health every iteration for +2 Shock; either poison protected from both)
@@ -337,7 +340,7 @@ def _adult_module_text(v, P, mbz):
         42: ("Collective universal cell. Bonus by nearby friendly cell count: 0 - "
              f"-{me} Energy, 1 - -30% Childbirth energy, 2 - +{me * 4} Energy, 3 - +1 Health, "
              f"4 - +{me} Lifetime"),
-        43: "+100 Lifetime, if Metabolism x0,5. +20 Lifetime, if Metabolism x0,75.",
+        43: "+40 Lifetime, if Metabolism x0,5. +20 Lifetime, if Metabolism x0,75.",  # 2026-10-06
         44: f"Food type choice (CO or O) at adulthood based on Sensor4 (Cost {adult_en} Energy)",
         45: ("Food type choice (BIOD -> CO or O) at adulthood based on Sensor4 "
              f"(Cost {adult_en} Energy)"),
@@ -440,7 +443,7 @@ def _alltime_module_text(v, P):
     if 59 <= v <= 62:
         return f"Energy accumulation before reproduction +{(v - 58) * 10} Childbirth energy (if Memory)"
     if v == 63:
-        return "Free sensors (-8 Energy)"
+        return "Free sensors (-4 Energy)"  # 2026-10-06; was 8
     if v == 64:  # not in Delphi (user decision, 2026-09-29)
         return ("Cuckoo - every cell takes it for a friendly cell, whatever its family; it "
                 "still knows its own (-2 Energy)")
@@ -462,10 +465,12 @@ _REPRODUCTION = {
     13: "Gemmation if Memory=true", 14: "Fission if Memory=true",
 }
 
+# resistance above BioDef; 3, 4, 5: user decision, 2026-10-05
 _CHEMICAL = {
-    0: "No", 1: "Partially CO (-3 Energy)", 2: "Partially O (-3 Energy)",
-    3: "Partially O,CO (-3 Energy)", 4: "Partially BIOD (-3 Energy)",
-    5: "Partially O,CO,BIOD (-3 Energy)", 6: "Full CO (-6 Energy)", 7: "Full O (-6 Energy)",
+    0: "No", 1: "Partially CO (+5, -3 Energy)", 2: "Partially O (+5, -3 Energy)",
+    3: "Partially O,CO (+3 each, -3 Energy)", 4: "Partially BIOD (+3, -3 Energy)",
+    5: "Partially O,CO,BIOD (+2 O and CO, +1 BIOD, -3 Energy)",
+    6: "Full CO (-6 Energy)", 7: "Full O (-6 Energy)",
     8: "Full O,CO (-12 Energy)", 9: "Full BIOD (-12 Energy)", 10: "Full O,CO,BIOD (-20 Energy)",
 }
 
@@ -483,22 +488,30 @@ _DIRECTION = {
 _CHILD = {
     0: "No", 1: "Predator and poison resistance (-1 Energy per 1 Mass)",
     2: "Virus resistance (-1 Energy per 1 Mass)",
-    3: "+5 CO chemical resistance (-2 Energy)", 4: "+5 O chemical resistance (-2 Energy)",
-    5: "+5 BIOD chemical resistance (-3 Energy)", 6: "+10 CO,O,BIOD chemical resistance (-8 Energy)",
+    # 3, 4, 6, 13: user decision, 2026-10-05
+    3: "+8 CO chemical resistance (-2 Energy)", 4: "+8 O chemical resistance (-2 Energy)",
+    5: "+5 BIOD chemical resistance (-3 Energy)",
+    6: "+10 CO,O, +5 BIOD chemical resistance (-8 Energy)",
     7: "+3 to Shock absorption (-4 Energy)", 8: "+6 to Shock absorption (-6 Energy)",
     9: "If poor health then cell restores full health (-20 Energy, if it has more)",  # 2026-10-01
     10: "If poor health then heals itself (+1 Health, -5 Energy)",
     # 11, 12: cheaper than all-time 46..50 (user decision, 2026-09-30; Delphi -2, -3 Energy)
     11: "Movement Energy discount (-5 Movement Energy, -1 Energy)",
     12: "Movement Energy discount (-10 Movement Energy, -2 Energy)",
-    13: "+5 all chemical resistance, -3 Movement Energy, +2 to Shock absorption (-10 Energy)",
-    14: "Mass maintenance for 1 Energy, all-time modules 54-58 included",  # not in Delphi
+    13: ("+5 CO,O, +3 BIOD chemical resistance, -3 Movement Energy, +2 to Shock absorption "
+         "(-10 Energy)"),
+    # not in Delphi; 2 after the first iteration (user decision, 2026-10-06; was 1)
+    14: ("Mass maintenance for 1 Energy in the first iteration, then 2 until adult, all-time "
+         "modules 54-58 included"),
     # 15, 16: not in Delphi (user decision, 2026-09-29)
     15: "Collective defence (+2 to Shock absorption per nearby friendly cell)",
     16: "Collective movement (-3 Movement Energy per nearby friendly cell)",
     # user decision, 2026-09-30
     17: ("Hibernation. With no food, until its Max. Age, the cell does not die: Health does "
          "not fall below 1 (-5 Energy)"),
+    # 18, 19: user decision, 2026-10-06
+    18: "If no food and Mass<3 then Movement Energy discount (-30 Movement Energy)",
+    19: "If no food and Mass<5 then Movement Energy discount (-20 Movement Energy)",
 }
 
 _MOVE_TO = {
@@ -575,7 +588,7 @@ def GetTxt(B, P, n, title=False):
     elif n == 11:
         out = GetDecision2Info(v)
     elif n == 12:
-        mature = int(P["BIOMatureAge"])
+        shed_from = int(P["BIOMatureAge"]) * 2  # 2026-10-05
         eat = int(P["BIOEX"]) // 3
         s3 = GetSensorInfo(dna[23])
         cond = {1: f"If {s3}", 4: f"If {s3}", 7: f"If {s3}", 13: f"If {s3}"}
@@ -586,7 +599,7 @@ def GetTxt(B, P, n, title=False):
         if v == 0:
             out = "No"
         elif v <= 3:
-            out = f"{cond[v]} and Mass>{mature} then cell eats its own Mass (+{eat} Energy)"
+            out = f"{cond[v]} and Mass>{shed_from} then cell eats its own Mass (+{eat} Energy)"
         elif v <= 6:
             out = f"{cond[v]} then cell converts 1 Health into 4 Energy"
         elif v == 7:
@@ -745,7 +758,7 @@ def cell_info_form(world, x, y):
     if DNA_HaveAlltimeModule(B, 22):
         enrgy -= 10
     if DNA_HaveAlltimeModule(B, 63):
-        enrgy -= 8
+        enrgy -= 4
     if DNA_HaveAlltimeModule(B, 64):
         enrgy -= 2
     if 1 <= dna[6] <= 5:

@@ -196,12 +196,14 @@ def test_window_fields(w):
 
 
 def test_window_costs_match_the_simulation(w):
-    # not Delphi: 58 pays 8 and child module 14 makes the mass cost 1 until adulthood (2026-09-28);
+    # not Delphi: 58 pays 8 and child module 14 makes the mass cost 1 in the first iteration,
+    # then 2, until adulthood (2026-09-28, 2026-10-06);
     # 45, 46..50 and child modules 1, 2 cost what Iteration takes since 0.2.0
     def mass_cost(**kw):
         put(w, 5, 5, dna={8: 58, 13: 14}, Mass=6, **kw)
         return field(ci.cell_info_form(w, 5, 5), "Current Mass Energy consumption")
     assert mass_cost() == "-1"
+    assert mass_cost(LifeCount=3) == "-2"
     assert mass_cost(mature=True) == "-12"                   # 58 up to Mass 10
     put(w, 5, 5, dna={8: 45, 9: 47, 13: 1}, Mass=6)
     d = ci.cell_info_form(w, 5, 5)
@@ -230,11 +232,21 @@ def test_cuckoo_text_and_cost(w):
     assert field(d, "Unconditional Energy consumption - adult") == str(temp - 2)
 
 
+def test_free_sensors_alltime_63_text_and_cost(w):
+    # -4 Energy (user decision, 2026-10-06; was 8)
+    B = put(w, 5, 5, dna={8: 63, 13: 3})
+    assert txt(w, B, 8) == "Free sensors (-4 Energy)"
+    d = ci.cell_info_form(w, 5, 5)
+    temp = -int(P(w)["ConstDNATemp"][25])
+    assert field(d, "Unconditional Energy consumption - adult") == str(temp - 4)
+
+
 def test_mass_module_texts(w):
     B = put(w, 5, 5, dna={8: 54, 9: 58, 13: 14})
     assert txt(w, B, 8) == "Mass maintenance discount -20% Energy per 1 Mass (-1 Energy from Mass 12)"
     assert txt(w, B, 9) == "Fixed Mass maintenance: -12 Energy up to Mass 10, -8 up to 20, -6 above"
-    assert txt(w, B, 13) == "Mass maintenance for 1 Energy, all-time modules 54-58 included"
+    assert txt(w, B, 13) == ("Mass maintenance for 1 Energy in the first iteration, then 2 until "
+                             "adult, all-time modules 54-58 included")
     B = put(w, 5, 5, dna={8: 56, 9: 57})
     assert txt(w, B, 8) == ("Mass maintenance discount -60% Energy per 1 Mass, -2 Energy "
                             "(-3 Energy from Mass 8)")

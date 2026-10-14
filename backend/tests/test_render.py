@@ -36,8 +36,8 @@ def pic():
 
 
 def wpic():
-    """The full-size world view buffer (one pixel per cell)."""
-    return np.zeros((EnvY, EnvX, 3), np.uint8)
+    """The full-size world view buffer (one pixel per cell, x-major)."""
+    return np.zeros((EnvX, EnvY, 3), np.uint8)
 
 
 def snapshot(world):
@@ -46,15 +46,34 @@ def snapshot(world):
     return snap
 
 
+def rows(world):
+    r = np.zeros((EnvY + 1, 2), np.float32)
+    R.ExtractRows(r, world.envp)
+    return r
+
+
 def world_view(world, subtype, p=None, evo_max=10):
     p = wpic() if p is None else p
-    R.VisualizeSmall(p, snapshot(world), subtype, evo_max)
+    R.VisualizeSmall(p, snapshot(world), rows(world), subtype, evo_max)
     return p
+
+
+def settled(world, subtype):
+    """The world view once old trails have faded to the background."""
+    p = world_view(world, subtype)
+    for _ in range(30):
+        world_view(world, subtype, p)
+    return p
+
+
+def light(world, sun, temp):
+    world.envp[0]["EnvSun"][:] = sun
+    world.envp[0]["EnvTemp"][:] = temp
 
 
 def px(p, x, y):
     """Picture pixel of world cell (x, y) in the world view."""
-    return tuple(int(v) for v in p[y - 1, x - 1])
+    return tuple(int(v) for v in p[x - 1, y - 1])
 
 
 # --- RNG --------------------------------------------------------------------------------
@@ -143,13 +162,55 @@ def test_environment_view_does_not_stretch_traces(w):
     assert px(p, 3, 4) == (51, 51, 0)
 
 
-def test_biology_view_fades_old_pixels(w):
+def test_biology_view_fades_old_pixels_to_the_background(w):
+    light(w, 0, 0)                                     # background: chemicals only, 25
     p = wpic()
     p[:] = 100
+    p[7, 7] = 0
     put(w, 5, 5, dna={2: 2}, Mass=2)
     world_view(w, 1, p)
-    assert px(p, 6, 6) == (80, 80, 80)                 # empty: 80% of the old picture
+    assert px(p, 6, 6) == (85, 85, 85)                 # empty: 25 + 80 % of (100 - 25)
+    assert px(p, 8, 8) == (5, 5, 5)                    # darker: up to it, 25 - 80 % of 25
     assert px(p, 5, 5) == (20, 160, 250)               # the heaviest cell: full colour
+    for _ in range(40):
+        world_view(w, 1, p)
+    assert px(p, 6, 6) == px(p, 8, 8) == (25, 25, 25)  # trails end at the background
+
+
+def test_background_is_chemicals_light_and_temperature(w):
+    # 10 % of the Environment view colour, + up to 10 % yellow for the light (full at 20),
+    # + up to 10 % white for the temperature (full at 40) (user decision, 2026-10-06)
+    w.EnvBI[1:, 1:] = 0
+    w.EnvCO[1:, 1:] = 5                                # 90 % of the values: 10, so 127
+    light(w, 0, 0)
+    for m in range(1, R.N_WORLD_MODES):
+        assert px(settled(w, m), 6, 6) == (0, 12, 25), R.WORLD_MODES[m]
+    light(w, 10, 0)
+    assert px(settled(w, 3), 6, 6) == (12, 24, 25)
+    light(w, 0, 20)
+    assert px(settled(w, 3), 6, 6) == (12, 24, 37)
+    light(w, 30, 50)                                   # fixed scales: past them, full
+    assert px(settled(w, 3), 6, 6) == (50, 62, 50)
+    light(w, 0, -5)                                    # a winter below 0: no white
+    assert px(settled(w, 3), 6, 6) == (0, 12, 25)
+
+
+def test_background_follows_the_rows(w):
+    w.envp[0]["EnvSun"][:] = 0
+    w.envp[0]["EnvTemp"][:] = 0
+    w.envp[0]["EnvSun"][7] = 20
+    p = settled(w, 2)
+    assert px(p, 3, 7) == (50, 50, 25)
+    assert px(p, 3, 8) == (25, 25, 25)
+    assert (world_view(w, 0) == 255).all()             # no background in the Environment view
+
+
+def test_dark_cells_are_lifted_above_the_background(w):
+    put(w, 5, 5, dna={2: 7}, Mass=1)                   # BIOCOLOR[7] = (0, 40, 20)
+    put(w, 9, 9, dna={2: 2}, Mass=50)
+    assert px(world_view(w, 1), 5, 5) == (0, 100, 50)  # hue kept, brightest channel 100
+    put(w, 6, 6, dna={14: 36})                         # MODCOLOR[36] = (60, 60, 60)
+    assert px(world_view(w, 3), 6, 6) == (100, 100, 100)
 
 
 def test_biology_view_mass_is_relative_to_the_heavy_cells(w):
@@ -161,7 +222,7 @@ def test_biology_view_mass_is_relative_to_the_heavy_cells(w):
     put(w, 7, 7, dna={2: 2}, Mass=300)                 # a giant: the 1 % above
     assert R.WorldNorm(snapshot(w))[1] == 10
     p = world_view(w, 1)
-    tt = 20 + 80 * 4 // 10
+    tt = 40 + 60 * 4 // 10                             # 40 % over the background
     assert px(p, 5, 5) == (tt * 20 // 100, tt * 160 // 100, tt * 250 // 100)
     assert px(p, 10, 20) == px(p, 7, 7) == (20, 160, 250)
 
@@ -171,53 +232,54 @@ def test_all_modes_at_once_match_one_by_one():
     sim = Simulation(seed=3)
     sim.iterate(5)
     snap = snapshot(sim.world)
-    pics = np.zeros((R.N_WORLD_MODES, EnvY, EnvX, 3), np.uint8)
+    pics = np.zeros(R.FRAMES_SHAPE, np.uint8)
     rnd = np.random.default_rng(1)
     pics[:] = rnd.integers(0, 256, pics.shape, np.uint8)   # old trails to fade
     expected = pics.copy()
-    R.VisualizeAll(pics, snap, 7)
+    r = rows(sim.world)
+    R.VisualizeAll(pics, snap, r, 7)
     for m in range(R.N_WORLD_MODES):
-        R.VisualizeSmall(expected[m], snap, m, 7)
+        R.VisualizeSmall(expected[m], snap, r, m, 7)
         assert np.array_equal(pics[m], expected[m]), R.WORLD_MODES[m]
 
 
 def test_snapshot_keeps_what_the_world_view_reads(w):
     put(w, 5, 6, dna={2: 3, 4: 10, 14: 7, 15: 8, 21: 1, 22: 2, 23: 3, 24: 4},
-        Mass=9, Energy=11, LifeCount=12, EvoTree=13, Messages=0x35)
-    h.FLAGS_SetMemory(w.BioMass[5, 6], True)
+        Mass=9, Energy=11, LifeCount=12, EvoTree=13)
     S = snapshot(w)[5, 6]
-    assert not S["free"] and S["BioFlags"] == w.BioMass[5, 6]["BioFlags"]
+    assert not S["free"]
     assert (S["Food"], S["Birth"], S["Mod1"], S["Mod2"]) == (3, 10, 7, 8)
     assert (S["Sens1"], S["Sens2"], S["Sens3"], S["Sens4"]) == (1, 2, 3, 4)
-    assert (S["Mass"], S["Energy"], S["LifeCount"], S["EvoTree"], S["Messages"]) == (9, 11, 12, 13, 0x35)
+    assert (S["Mass"], S["Energy"], S["LifeCount"], S["EvoTree"]) == (9, 11, 12, 13)
     assert (S["EnvBI"], S["EnvCO"], S["EnvO"]) == (10, 10, 10)
 
 
 def test_evolution_view_before_first_stat(w):
     # Delphi bug #20 (fixed): EvolutionMax = 0 divided by zero
     put(w, 5, 5, EvoTree=3)
-    p = world_view(w, 9, evo_max=0)
-    assert px(p, 5, 5) == (25 // 4, 25 // 3, 25)
-    p = world_view(w, 9, evo_max=6)
-    tt = 3 * 230 // 6 + 25
+    p = world_view(w, 6, evo_max=0)
+    assert px(p, 5, 5) == (100 // 4, 100 // 3, 100)
+    p = world_view(w, 6, evo_max=6)
+    tt = 3 * 155 // 6 + 100                            # from 100 over the background
     assert px(p, 5, 5) == (tt // 4, tt // 3, tt)
 
 
 def test_sensor_view_does_not_wrap(w):
     # Delphi bug #21 (fixed): tt = 50 + 4*120 = 530 gave R = G = 265 and 0xFF = 9
     put(w, 5, 5, dna={21: 195, 22: 195, 23: 195, 24: 195})
-    assert px(world_view(w, 10), 5, 5) == (255, 255, 255)
+    assert px(world_view(w, 7), 5, 5) == (255, 255, 255)
     put(w, 5, 5, dna={21: 50, 22: 150})
-    tt = 50 + 30 + 60
-    assert px(world_view(w, 10), 5, 5) == (tt // 2, tt // 2, tt)
+    tt = 100 + 30 + 60                                 # base 100 over the background
+    assert px(world_view(w, 7), 5, 5) == (tt // 2, tt // 2, tt)
 
 
-def test_wars_view_marks_attacked_empty_cells(w):
-    p = wpic()
-    p[:] = 100
-    h.FLAGS_SetAttack(w.BioMass[4, 4], True)
-    world_view(w, 7, p)
-    assert px(p, 4, 4) == (255, 80, 80)
+def test_messages_memory_and_wars_views_are_gone():
+    # removed to save drawing time (user decision, 2026-10-05)
+    assert R.WORLD_MODES == ("Environment view", "Biology view (food type+mass)",
+                             "Biology view (simple)", "Biology view (adult module 1)",
+                             "Biology view (adult module 2)", "Reproduction", "Evolution tree",
+                             "Sensor usage")
+    assert R.FRAMES_SHAPE == (8, EnvX, EnvY, 3)
 
 
 # --- zoom ---------------------------------------------------------------------------------
@@ -331,18 +393,18 @@ def test_right_click_centres_the_zoom_window():
 
 def test_left_click_cycles_world_modes():
     v = R.View()
-    names = [v.click(0, 0, "left") for _ in range(11)]
+    names = [v.click(0, 0, "left") for _ in range(len(R.WORLD_MODES))]
     assert names == list(R.WORLD_MODES[1:]) + [R.WORLD_MODES[0]]
     assert v.zoom_mode == 0
 
 
 def test_set_mode_and_zoom():
     v = R.View()
-    assert v.set_mode("world", 10) == "Sensor usage"
+    assert v.set_mode("world", 7) == "Sensor usage"
     v.set_zoom(open=False)
     assert v.set_mode("zoom", 1) == "Slow motion" and v.zoom_on and v.frame_count == 8
     with pytest.raises(ValueError):
-        v.set_mode("world", 11)
+        v.set_mode("world", 8)
     with pytest.raises(ValueError):
         v.set_zoom(mode=3)
     v.set_zoom(x0=-5, y0=10**6)
@@ -430,14 +492,16 @@ def test_world_is_twice_the_picture():
 
 
 def test_downsample_averages_2x2():
-    src = wpic()
+    src = wpic()                                          # [x, y]
     src[0, 0] = (100, 0, 3)
     src[1, 1] = (100, 8, 2)
     src[2:4, 2:4] = 255
-    dst = pic()
+    src[4:6, 0:2] = 9                                     # x 4..5, y 0..1: picture row 0, col 2
+    dst = pic()                                           # [row, col]
     R.Downsample(src, dst)
     assert tuple(dst[0, 0]) == (50, 2, 1)                 # (0 + 100 + 0 + 100 + 2) // 4 ...
     assert tuple(dst[1, 1]) == (255, 255, 255) and not dst[2:].any()
+    assert tuple(dst[0, 2]) == (9, 9, 9) and not dst[2, 0].any()
 
 
 def test_png_stacks_frames():

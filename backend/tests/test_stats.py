@@ -3,11 +3,10 @@ import numpy as np
 import pytest
 
 from lifegenes import helpers as h
-from lifegenes.constants import GraphMax
 from lifegenes.simulation import Simulation
 from lifegenes.stats import (
     F_AGE_DEATH, F_BIRTH, F_CELLS, F_DEATH, F_DEATH_BY_ATTACK, F_FOOD, F_MATURE, F_PREDATORS,
-    F_SENSORS, F_VIRUSES, DoStatCounts, Stats,
+    F_SENSORS, F_VIRUSES, LINE_GRAPHS, PERIODS, DoStatCounts, Stats,
 )
 from lifegenes.state import World
 
@@ -91,16 +90,18 @@ def test_graph_history_scrolls():
     st = Stats()
     w = small_world()
     put(w, 1, 1)
-    for k in range(GraphMax + 5):
+    cap = PERIODS[0][1]
+    for k in range(cap + 5):
         w.BioMass[2, 1]["free"] = k % 2 == 0   # alternate 1 / 2 cells
         st.update(w)
-    assert st.GrPos == GraphMax
-    cells = st.graph_lines[:, 0]
+    first = st.histories[0]
+    assert first.n == cap
+    cells = first.lines[:, 0]
     assert set(np.unique(cells)) == {1.0, 2.0}
-    assert cells[-1] == (1.0 if (GraphMax + 4) % 2 == 0 else 2.0)
+    assert cells[-1] == (1.0 if (cap + 4) % 2 == 0 else 2.0)
     js = st.to_json()
-    assert len(js["graphs"]["cells"]) == GraphMax and len(js["graphs"]["food"][0]) == 7
-    assert js["capacity"] == GraphMax
+    assert len(js["graphs"]["cells"]) == cap and len(js["graphs"]["food"][0]) == 7
+    assert js["capacity"] == cap == 400              # 20 000 iterations (user decision, 2026-10-05)
 
 
 def test_mass_graph_shares():
@@ -129,3 +130,129 @@ def test_energy_and_adults_graph():        # web addition, not in Delphi
     st.update(w)
     js = st.to_json()["graphs"]
     assert js["energy"] == [20.0] and js["adults"] == [0.5]
+
+
+# --- long graph histories and the graphs of 2026-10-04 ---------------------------------
+
+def test_mass_energy_and_death_graphs():
+    st = Stats()
+    w = small_world()
+    a = put(w, 1, 1)
+    a["Mass"], a["Energy"] = 2, 30
+    b = put(w, 2, 1)
+    b["Mass"], b["Energy"] = 4, 60
+    b["LifeCount"] = 0                               # born in the last iteration
+    b["EvoTree"] = 7
+    b["DNA"][3] = 5
+    h.FLAGS_SetAttack(b, True)                       # attacked and alive: a rescued attack
+    st.update(w)
+    js = st.to_json()["graphs"]
+    assert js["mass_avg"] == [3.0] and js["energy_mass"] == [15.0] and js["health"] == [2.0]
+    assert js["evo_max"] == [7.0] and js["rescued"] == [1.0]
+    assert js["metab"] == [[0.5, 0, 0, 0, 0, 0.5]]   # metabolism x0.5 and x2.5 (gene 3: 0, 5)
+    assert js["death_age"] == [None] and js["born_died"] == [None]   # nobody died
+    for x, age in ((3, 10), (4, 20)):                # two died: free cells marked isNew
+        d = w.BioMass[x, 1]
+        d["BioFlags"], d["LifeCount"] = 1, age
+    st.update(w)
+    js = st.to_json()["graphs"]
+    assert js["death_age"][1] == 15.0
+    assert js["born_died"][1] == 0.5                 # 1 newborn per 2 dead
+
+
+def sample(st, w, its, cells):
+    for x in range(1, 5):
+        w.BioMass[x, 1]["free"] = x > cells
+    w.Its = its
+    st.update(w)
+
+
+def test_long_history_points_are_window_means():
+    every = PERIODS[1][0]
+    st = Stats()
+    w = small_world()
+    for k in range(1, every // 50 + 1):              # one window: 1, 2, 3, 4, 1 cells
+        sample(st, w, k * 50, (k - 1) % 4 + 1)
+        assert st.histories[1].n == (1 if k * 50 == every else 0)
+    hist = st.histories[1]
+    assert hist.its == every
+    assert hist.lines[0, 0] == pytest.approx(np.mean([(k - 1) % 4 + 1 for k in range(1, 6)]))
+    assert st.histories[0].n == every // 50 and st.histories[2].n == 0
+    assert hist.shares["mass"][0].sum() == pytest.approx(1, abs=1e-3)
+
+
+def test_long_history_mean_skips_missing_values():
+    st = Stats()
+    w = small_world()
+    put(w, 1, 1)
+    for k in range(1, 6):
+        d = w.BioMass[3, 1]
+        d["BioFlags"], d["LifeCount"] = (1, 10 * k) if k == 2 else (0, 0)   # one death
+        w.Its = k * 50
+        st.update(w)
+    assert st.history_json(1)["graphs"]["death_age"] == [20.0]
+
+
+def test_long_history_scrolls_and_resets():
+    every, cap = PERIODS[1]
+    st = Stats()
+    w = small_world()
+    for p in range(cap + 2):
+        sample(st, w, (p + 1) * every, p % 4 + 1)    # one sample a window, for speed
+    hist = st.histories[1]
+    assert hist.n == cap and hist.lines[-1, 0] == (cap + 1) % 4 + 1
+    v = hist.version
+    st.reset()
+    assert st.history_json(1)["graphs"]["cells"] == [] and hist.version > v
+
+
+def test_graph_values_have_four_significant_digits():
+    from lifegenes.stats import _series
+    a = np.array([481302, 0.123456, 17.25, 0, np.nan], np.float64)
+    assert _series(a) == [481300.0, 0.1235, 17.25, 0.0, None]
+
+
+def test_stats_send_only_the_new_points():
+    st = Stats()
+    w = small_world()
+    put(w, 1, 1)
+    for _ in range(3):
+        st.update(w)
+    full = st.to_json()
+    v = full["periods"][0]["version"]
+    assert len(full["graphs"]["cells"]) == 3 and "append" not in full
+    for _ in range(2):
+        st.update(w)
+    js = st.to_json(v)
+    assert "graphs" not in js and js["since"] == v
+    assert js["append"]["cells"] == [1.0, 1.0] and len(js["append"]["food"]) == 2
+    assert js["append"]["food"][0] == st.to_json()["graphs"]["food"][3]
+    assert st.to_json(js["periods"][0]["version"])["append"]["cells"] == []   # up to date
+
+
+def test_stats_send_everything_when_the_new_points_do_not_fit():
+    st = Stats()
+    w = small_world()
+    put(w, 1, 1)
+    st.update(w)
+    v = st.to_json()["periods"][0]["version"]
+    st.reset()                                       # a new world: the old points go
+    assert "graphs" in st.to_json(v) and st.to_json(v)["graphs"]["cells"] == []
+    v = st.to_json()["periods"][0]["version"]
+    assert st.to_json(v)["append"]["cells"] == []    # right after the reset
+    cap = st.histories[0].capacity
+    for _ in range(cap + 1):                         # more than the history keeps
+        st.update(w)
+    assert len(st.to_json(v)["graphs"]["cells"]) == cap
+    assert "graphs" in st.to_json(None) and "graphs" in st.to_json(10 ** 9)
+
+
+def test_stats_block_tells_the_periods():
+    st = Stats()
+    w = small_world()
+    sample(st, w, 50, 1)
+    js = st.to_json()
+    assert [(p["every"], p["capacity"]) for p in js["periods"]] == list(PERIODS)
+    assert js["periods"][0]["its"] == 50 and js["periods"][1]["its"] == 0
+    h1 = st.history_json(1)
+    assert h1["period"] == 1 and set(h1["graphs"]) == set(LINE_GRAPHS) | {"mass", "food", "metab"}

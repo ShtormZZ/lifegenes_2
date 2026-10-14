@@ -16,6 +16,7 @@ from typing import Any, Literal
 import numpy as np
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, WebSocket
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -27,6 +28,7 @@ from .engine import COMMANDS, Engine
 from .hub import Hub
 from .render import PicH, PicW, WORLD_MODES, ZOOM_MODES
 from .settings import SCHEMA
+from .stats import PERIODS
 from .winfix import patch_proactor
 
 patch_proactor()
@@ -52,6 +54,9 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="LifeGenes", lifespan=lifespan)
+# Compressed HTTP answers: a graph history was ~100 KB of JSON, the scripts too (2026-10-07).
+# The WebSocket compresses its own messages (permessage-deflate).
+app.add_middleware(GZipMiddleware, minimum_size=1000)
 
 
 class RevalidatingStaticFiles(StaticFiles):
@@ -178,9 +183,18 @@ def status(request: Request, stats_version: int | None = None):
     """Engine state, counters and indicators. Includes the full `stats` block (Global Info
     pages + graph history) only when `stats_version` differs from the server's.
     `frontend_version` lets an open page notice that the frontend files changed."""
-    st = _engine(request).status(_cid(request), stats_version)
+    st = _engine(request).status(_cid(request), stats_version, stats=True)
     st["frontend_version"] = frontend_version()
     return st
+
+
+@app.get("/api/stats/history/{period}")
+def stats_history(period: int, request: Request):
+    """A graph history of Global Info (`stats.PERIODS`): `periods` in the stats block says
+    when each one has new points."""
+    if not 0 <= period < len(PERIODS):
+        raise HTTPException(404, f"unknown period: {period}")
+    return _ready_engine(request).stats_history(period)
 
 
 @app.post("/api/control/{name}", dependencies=ADMIN)

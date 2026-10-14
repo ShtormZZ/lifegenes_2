@@ -60,5 +60,6 @@ export const api = {
   settings: () => getJson('/api/settings'),
   saveSettings: (values, restart) => sendJson(`/api/settings${restart ? '?restart=true' : ''}`, 'PUT', values),
   // Admin: where the time of an iteration goes; only { version } while `since` is current
+  statsHistory: (k) => getJson(`/api/stats/history/${k}`),
   perf: (since) => getJson(since == null ? '/api/perf' : `/api/perf?since=${since}`),
 };

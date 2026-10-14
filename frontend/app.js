@@ -1,8 +1,10 @@
 import { api } from './api.js';
 import {
-  GRAPHS, PERF_PHASES, PERF_RENDER, drawGraph, drawPerf, drawPerfRender, legendItems,
+  GRAPHS, NET_LATENCY, NET_TRAFFIC, PERF_PHASES, PERF_RENDER, drawGraph, drawLatency, drawPerf,
+  drawPerfRender, drawTraffic, legendItems, periodLabel,
 } from './graphs.js';
 import { CellsView } from './cells2.js';
+import { NET_CAPACITY, NET_POINT_MS, createNetStats } from './netstats.js';
 import { connectLive } from './ws.js';
 
 const DEFAULT_FRAME_INTERVAL_MS = 500;
@@ -206,7 +208,6 @@ function renderAdmin(st) {
 
 function renderStatus(st) {
   lastStatus = st;
-  if (st.stats) renderStats(st.stats);
   const ready = st.ready;
   if (isAdmin) renderAdmin(st);
 
@@ -274,7 +275,11 @@ function onMessage(msg) {
     zoomView.setSelected(msg.cell);
     if (changed) redrawStill(); // the selection mark is drawn here, over the picture
   } else if (msg.type === 'stats') {
-    renderStats(msg.stats);
+    const next = mergeStats(msg.stats);
+    if (next) renderStats(next);
+    else live.send({ type: 'stats_full' }); // the new points do not fit what we have
+  } else if (msg.type === 'pong') {
+    net?.onPong(msg);
   } else if (msg.type === 'error') {
     messageBox('Error', msg.message);
   }
@@ -287,12 +292,22 @@ function helloState() {
   return { view: me.view, inspect: me.inspect, cell: me.cell && { x: me.cell.x, y: me.cell.y } };
 }
 
+// The world picture and Global Info are hidden in full screen, and the server sends them
+// only while they are shown (hub.py, `show`): ~200 KB/s otherwise (2026-10-07).
+let liveOpen = false;
+const showState = () => ({ world: !zoomFull, stats: !zoomFull });
+
+function sendShow() {
+  if (liveOpen) live.send({ type: 'show', ...showState() });
+}
+
 // --- Global Info: statistics pages and all graphs ---------------------------------
 
 let stats = null;
 
-// A graph card in `grid`: a head with the title and a range, the canvas and a legend of
-// `items` ({label, color}) with a value each. `render(entry)` draws it, also on resizes.
+// A graph card in `grid`: a head with the title, the period (`entry.periodEl`, empty
+// unless set) and a range, the canvas and a legend of `items` ({label, color}) with a
+// value each. `render(entry)` draws it, also on resizes.
 function makeGraphCard(grid, title, rangeTitle, items, render, fields = {}) {
   const card = document.createElement('div');
   card.className = 'graph-card';
@@ -301,10 +316,12 @@ function makeGraphCard(grid, title, rangeTitle, items, render, fields = {}) {
   const name = document.createElement('span');
   name.className = 'graph-title';
   name.textContent = title;
+  const periodEl = document.createElement('span');
+  periodEl.className = 'graph-period';
   const range = document.createElement('span');
   range.className = 'graph-range';
   range.title = rangeTitle;
-  head.append(name, range);
+  head.append(name, periodEl, range);
   const canvas = document.createElement('canvas');
   const legend = document.createElement('div');
   legend.className = 'graph-legend';
@@ -320,15 +337,65 @@ function makeGraphCard(grid, title, rangeTitle, items, render, fields = {}) {
   }));
   card.append(head, canvas, legend);
   grid.append(card);
-  const entry = { ...fields, canvas, range, legendRanges };
+  const entry = { ...fields, card, canvas, periodEl, range, legendRanges };
   new ResizeObserver(() => render(entry)).observe(canvas);
   return entry;
 }
 
-const graphCards = GRAPHS.map((graph, index) => makeGraphCard(
-  $('graph-grid'), graph.title, 'Minimum – maximum of the visible history', legendItems(index),
-  renderGraph, { index },
-));
+// The graphs show one of the server's histories (`stats.periods`: 20 000, 100 000 and
+// 1 000 000 iterations); a click on any graph switches all of them to the next one (user
+// decisions, 2026-10-04 and 2026-10-05). The choice is kept in this browser.
+const PERIOD_KEY = 'graphPeriod';
+const PERIOD_COUNT = 3;
+let graphPeriod = (Number.parseInt(storageGet(PERIOD_KEY), 10) || 0) % PERIOD_COUNT;
+
+const histories = [];          // [k]: history k >= 1 as /api/stats/history/{k} sent it
+const fetchingHistory = new Set();
+
+const graphCards = GRAPHS.map((graph, index) => {
+  const entry = makeGraphCard(
+    $('graph-grid'), graph.title, 'Minimum – maximum of the shown history', legendItems(index),
+    renderGraph, { index, id: graph.id, hoverX: null },
+  );
+  entry.card.classList.add('switchable');
+  entry.card.title = 'Click to show another period on all graphs';
+  entry.card.addEventListener('click', () => {
+    graphPeriod = (graphPeriod + 1) % PERIOD_COUNT;
+    storageSet(PERIOD_KEY, String(graphPeriod));
+    graphCards.forEach(renderGraph);
+    fetchHistory(graphPeriod);
+  });
+  // the mouse over the plot shows the point under it (touch screens: the click only)
+  entry.canvas.addEventListener('pointermove', (e) => {
+    if (e.pointerType !== 'mouse') return;
+    entry.hoverX = e.offsetX / entry.canvas.clientWidth;
+    renderGraph(entry);
+  });
+  entry.canvas.addEventListener('pointerleave', () => {
+    entry.hoverX = null;
+    renderGraph(entry);
+  });
+  return entry;
+});
+
+// History k as drawGraph takes it ({graphs, every, capacity, its}), null if not loaded.
+function graphHistory(k) {
+  if (!stats?.periods) return null;
+  if (k === 0) return { ...stats.periods[0], graphs: stats.graphs };
+  return histories[k]?.version === stats.periods[k].version ? histories[k] : null;
+}
+
+// Loads history k when a graph shows it and the stats say it has new points.
+async function fetchHistory(k) {
+  const head = stats?.periods?.[k];
+  if (!k || !head || fetchingHistory.has(k) || histories[k]?.version === head.version) return;
+  fetchingHistory.add(k);
+  try {
+    histories[k] = await api.statsHistory(k);
+  } catch { /* tried again with the next stats */ }
+  fetchingHistory.delete(k);
+  if (k === graphPeriod) graphCards.forEach(renderGraph);
+}
 
 function showGraph(entry, { caption, ranges }) {
   entry.range.textContent = caption;
@@ -336,7 +403,16 @@ function showGraph(entry, { caption, ranges }) {
 }
 
 function renderGraph(entry) {
-  showGraph(entry, drawGraph(entry.canvas, stats, entry.index));
+  const head = stats?.periods?.[graphPeriod];
+  entry.periodEl.textContent = head ? periodLabel(head) : '';
+  entry.periodEl.title = head
+    ? `${(head.every * head.capacity).toLocaleString('en-US')} iterations, a point per ${head.every}`
+      + (head.every > 50 ? ' (the mean of its samples)' : '')
+    : '';
+  const hist = graphHistory(graphPeriod);
+  const shown = drawGraph(entry.canvas, hist, entry.index, entry.hoverX);
+  if (head && !hist) shown.caption = 'loading…';
+  showGraph(entry, shown);
 }
 
 // --- admin: where the time of an iteration goes (GET /api/perf) ---------------------
@@ -359,7 +435,7 @@ function renderPerf() {
 // Polled while the page is shown; the server answers with the history only when it has
 // a new point. A refused request (the sign-in ended) is left to the controls to report.
 async function pollPerf() {
-  if (!document.hidden) {
+  if (!document.hidden && !zoomFull) { // full screen hides the card
     try {
       const next = await api.perf(perf?.version);
       if (next.ms) {
@@ -369,6 +445,15 @@ async function pollPerf() {
     } catch { /* retried on the next poll */ }
   }
   setTimeout(pollPerf, PERF_POLL_MS);
+}
+
+// This page's traffic and response time (netstats.js): measured here, from the time the
+// admin controls appear, also in full screen where the card is hidden.
+let net = null;
+let netCards = [];
+
+function renderNetCard(entry) {
+  showGraph(entry, entry.draw(entry.canvas, net));
 }
 
 function initPerf() {
@@ -381,12 +466,46 @@ function initPerf() {
       PERF_RENDER, renderPerfCard, { draw: drawPerfRender }),
   ];
   pollPerf();
+  net = createNetStats({
+    send: (msg) => live.send(msg),
+    onPoint: () => { if (!zoomFull && !document.hidden) netCards.forEach(renderNetCard); },
+  });
+  const span = `${(NET_POINT_MS * NET_CAPACITY) / 60000} min`;
+  const spanTitle = `This page, a point per ${NET_POINT_MS / 1000} s; starts over on reload`;
+  netCards = [
+    makeGraphCard(grid, 'Traffic',
+      'The last point, and all this page got: WebSocket messages unpacked (the zoom, stats and '
+      + 'status go 3-5 times smaller over the network, the pictures hardly), HTTP as sent',
+      NET_TRAFFIC, renderNetCard, { draw: drawTraffic }),
+    makeGraphCard(grid, 'Response time',
+      'Ping over the WebSocket (median and largest of a point), and the median delay of the '
+      + 'pictures from the server sending them to this page drawing them',
+      NET_LATENCY, renderNetCard, { draw: drawLatency }),
+  ];
+  for (const entry of netCards) {
+    entry.periodEl.textContent = span;
+    entry.periodEl.title = spanTitle;
+  }
 }
 
 function formatChange(change) {
   if (change == null) return '';
   const arrow = change > 0 ? '▲' : change < 0 ? '▼' : '';
   return `${arrow} ${Math.abs(change).toFixed(2)}%`.trim();
+}
+
+// After the first, a stats message carries only the new points of the first history
+// (`append`, after its version `since`); null if they do not continue what we have.
+function mergeStats(next) {
+  if (!next.append) return next;
+  if (stats?.periods?.[0]?.version !== next.since) return null;
+  const graphs = {};
+  for (const [name, points] of Object.entries(next.append)) {
+    const all = (stats.graphs[name] ?? []).concat(points);
+    graphs[name] = all.slice(Math.max(0, all.length - next.capacity));
+  }
+  const { append, since, ...rest } = next;
+  return { ...rest, graphs };
 }
 
 function renderStats(next) {
@@ -409,6 +528,7 @@ function renderStats(next) {
   $('stats-empty').hidden = stats.pages.length > 0;
   $('stats-meta').textContent = stats.pages.length ? `At iteration ${fmt.format(stats.its)}` : '';
   graphCards.forEach(renderGraph);
+  fetchHistory(graphPeriod);
 }
 
 // --- pictures: the world and the zoom window ----------------------------------------
@@ -450,9 +570,6 @@ $('frame-interval').addEventListener('change', () => {
   live.send({ type: 'interval', ms: frameInterval() });
   zoomView.setPeriod(frameInterval());
 });
-// Share of the previous picture mixed into each new one (web addition, not in Delphi).
-const motionBlur = storedSelect('motion-blur', 'motionBlur', 0.25);
-
 let still = null; // the last world picture, kept to redraw the selection mark
 
 // The world picture is shared by all clients, so the selected cell (white in Delphi's
@@ -466,12 +583,10 @@ function markSelectedCell() {
   ctx.fillRect(Math.floor((cell.x - 1) / scale), Math.floor((cell.y - 1) / scale), 1, 1);
 }
 
+// Each picture replaces the last one. The motion blur that mixed in part of the previous
+// picture is gone: it smeared the picture (user decision, 2026-10-07).
 function showWorld(bitmap) {
-  // Blend only while running: a paused picture should show exactly the current world.
-  const blur = lastStatus?.running ? motionBlur() : 0;
-  ctx.globalAlpha = 1 - blur;
   ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-  ctx.globalAlpha = 1;
   markSelectedCell();
   still?.close();
   still = bitmap;
@@ -488,10 +603,14 @@ function redrawStill() {
 async function onPicture(header, blob) {
   if (header.kind === 'zoom') {
     // cell records, drawn and animated here; anything else is not for this page
-    if (header.fmt === 'cells' && me?.view?.zoom.open) zoomView.update(header, blob);
+    if (header.fmt === 'cells' && me?.view?.zoom.open) {
+      zoomView.update(header, blob);
+      net?.pictureShown(header.t);
+    }
   } else {
     try {
       showWorld(await createImageBitmap(blob));
+      net?.pictureShown(header.t);
     } catch {
       /* not decodable: wait for the next one */
     }
@@ -682,6 +801,7 @@ function setZoomFull(on) {
     : `Click a cell to inspect it · Drag: move · ${RIGHT} or pinch: cells 2× larger / back`;
   if (on && me?.view && !me.view.zoom.open) sendZoom({ open: true });
   syncZoomSize();
+  sendShow();
 }
 $('zoom-full').addEventListener('click', () => setZoomFull(!zoomFull));
 $('fullscreen-toggle').addEventListener('click', () => setZoomFull(!zoomFull));
@@ -1332,18 +1452,21 @@ $('settings-restart').addEventListener('click', () => saveSettings(true));
 $('settings-close').addEventListener('click', () => settingsDialog.close());
 
 const live = connectLive({
-  hello: helloState,
+  hello: () => ({ restore: helloState(), show: showState() }),
   onOpen() {
+    liveOpen = true;
     setConnection(true);
     live.send({ type: 'interval', ms: frameInterval() });
     live.send({ type: 'visible', on: !document.hidden });
     live.send({ type: 'zoom', vis: 'v2' }); // a view restored from an older page may say v1
   },
   onClose() {
+    liveOpen = false;
     setConnection(false);
   },
   onMessage,
   onPicture,
+  onBytes: (kind, n) => net?.onBytes(kind, n),
 });
 
 initRole();

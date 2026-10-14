@@ -348,10 +348,12 @@ def BIO_MassUpkeep(B, Mature):
       56: 2 + 0.4 * Mass, from Mass 8 plus 3 instead of 2;
       57: 4 + 0.2 * Mass.
     58 pays by mass bands, the heavier the cheaper: 12 up to Mass 10, 8 up to 20, 6 above.
-    Child module 14 makes it 1 until adulthood, whatever the mass and the module.
+    Child module 14 makes it 1 in the first iteration of life and 2 after that, until
+    adulthood, whatever the mass and the module (user decision, 2026-10-06; was 1). The
+    upkeep is paid before the cell ages, so LifeCount is 0 in its first iteration.
     (User decisions, 2026-09-28 and 2026-09-29; Delphi: 1..5 plus the share, 58 a flat 5.)"""
     if B.DNA[13] == 14 and not Mature:
-        return 1
+        return 1 if B.LifeCount == 0 else 2
     t = DNA_HaveAlltimeModuleLong(B, 54, 58)
     if t == 0:
         return np.int64(B.Mass)

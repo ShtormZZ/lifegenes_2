@@ -132,11 +132,15 @@ def test_mass_upkeep_fixed_part_grows_at_a_mass(g8, below, at):
 
 
 @pytest.mark.parametrize("g8, adult", [(0, 10), (54, 8), (58, 12)])
-def test_child_14_mass_upkeep_is_one_until_adult(g8, adult):
-    # not in Delphi (user decision, 2026-09-28)
+def test_child_14_mass_upkeep_is_one_then_two_until_adult(g8, adult):
+    # not in Delphi (user decisions, 2026-09-28; 2 after the first iteration: 2026-10-06)
     b = cell(g8=g8, g13=14)
     b["Mass"] = 10
-    assert h.BIO_MassUpkeep(b, False) == 1
+    assert h.BIO_MassUpkeep(b, False) == 1          # LifeCount 0: the first iteration
+    b["LifeCount"] = 1
+    assert h.BIO_MassUpkeep(b, False) == 2
+    b["LifeCount"] = 30
+    assert h.BIO_MassUpkeep(b, False) == 2
     assert h.BIO_MassUpkeep(b, True) == adult
     b = cell(g8=g8, g13=1)
     b["Mass"] = 10

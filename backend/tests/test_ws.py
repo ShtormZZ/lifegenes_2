@@ -60,6 +60,19 @@ def wait_for(ws, pred, timeout=10):
             return m
 
 
+def wait_all(ws, preds, timeout=10):
+    """The first message matching each of `preds` ({name: pred}), in whatever order they
+    come: {name: message}."""
+    deadline = time.monotonic() + timeout
+    got = {}
+    while len(got) < len(preds):
+        m = receive(ws, max(deadline - time.monotonic(), 0.01))
+        for name, pred in preds.items():
+            if name not in got and pred(m):
+                got[name] = m
+    return got
+
+
 def is_picture(m):
     return isinstance(m, tuple)
 
@@ -117,7 +130,8 @@ def test_view_change_and_flow_control(client):
         s.send_json({"type": "ack", "kind": "world"})
         header, data = wait_for(s, picture_of("world"))
         assert header == {"kind": "world", "mode": 1, "fmt": "webp", "count": 1,
-                          "its": header["its"]} and data[8:12] == b"WEBP"
+                          "its": header["its"], "t": header["t"]} and data[8:12] == b"WEBP"
+        assert abs(header["t"] - time.time() * 1000) < 10000    # the server's clock, ms
     finally:
         ws.close()
 
@@ -172,6 +186,64 @@ def test_zoom_window(client):
         ws.close()
 
 
+def test_full_screen_page_gets_no_world_picture_and_no_stats(client):
+    engine = client.app.state.engine
+    ws, s = connect(client, "ws-11")
+    try:
+        s.send_json({"type": "interval", "ms": 50})
+        wait_all(s, {"world": picture_of("world"), "stats": is_type("stats")})
+        s.send_json({"type": "show", "world": False, "stats": False})
+        s.send_json({"type": "ack", "kind": "world"})
+        s.send_json({"type": "ack", "kind": "zoom"})
+        time.sleep(0.5)
+        assert not engine.client("ws-11").watching    # the world need not be drawn for it
+        for _ in range(50):                           # past a new point of the graphs
+            client.post("/api/control/step")
+        time.sleep(0.5)
+        got = []
+        while not s.queue.empty():
+            got.append(receive(s))
+        assert not any(picture_of("world")(m) or is_type("stats")(m) for m in got)
+        assert any(picture_of("zoom")(m) for m in got)   # the zoom goes on
+        s.send_json({"type": "interval", "ms": 10000})
+        s.send_json({"type": "show", "world": True, "stats": True})
+        # the picture at once, not after the interval
+        got = wait_all(s, {"world": picture_of("world"), "stats": is_type("stats")}, timeout=5)
+        js = got["stats"]["stats"]
+        assert "append" in js and len(js["append"]["cells"]) >= 1   # the points it missed
+        assert engine.client("ws-11").watching
+    finally:
+        ws.close()
+
+
+def test_stats_come_as_new_points_after_the_first(client):
+    ws, s = connect(client, "ws-12")
+    try:
+        first = wait_for(s, is_type("stats"))["stats"]
+        assert "graphs" in first and "append" not in first
+        for _ in range(50):
+            client.post("/api/control/step")
+        js = wait_for(s, lambda m: is_type("stats")(m) and m["stats"]["version"] > first["version"])["stats"]
+        assert js["since"] == first["periods"][0]["version"] and "graphs" not in js
+        s.send_json({"type": "stats_full"})            # the page could not add them
+        js = wait_for(s, is_type("stats"))["stats"]
+        assert "graphs" in js and "append" not in js
+    finally:
+        ws.close()
+
+
+def test_a_page_starting_in_full_screen_gets_no_world_picture(client):
+    conn = Conn(client, "ws-13")
+    conn.send_json({"type": "hello", "restore": None, "show": {"world": False, "stats": False}})
+    try:
+        wait_for(conn, is_type("me"))
+        client.post("/api/control/step")
+        with pytest.raises(TimeoutError):
+            wait_for(conn, lambda m: picture_of("world")(m) or is_type("stats")(m), timeout=1.5)
+    finally:
+        conn.close()
+
+
 def test_hidden_page_gets_no_pictures(client):
     ws, s = connect(client, "ws-3")
     try:
@@ -188,6 +260,19 @@ def test_hidden_page_gets_no_pictures(client):
             wait_for(s, is_picture, timeout=1.5)
         s.send_json({"type": "visible", "on": True})
         wait_for(s, is_picture)
+    finally:
+        ws.close()
+
+
+def test_ping_gets_a_pong_with_the_server_clock(client):
+    ws, s = connect(client, "ws-14")
+    try:
+        before = time.time() * 1000
+        s.send_json({"type": "ping", "id": 7})
+        pong = wait_for(s, is_type("pong"))
+        assert pong["id"] == 7 and before - 1 <= pong["t"] <= time.time() * 1000 + 1
+        s.send_json({"type": "ping", "id": "x"})
+        assert "invalid literal" in wait_for(s, is_type("error"))["message"]
     finally:
         ws.close()
 
@@ -249,6 +334,17 @@ def test_restore_brings_back_the_zoom_scale(client):
         s.send_json({"type": "zoom", "scale": 1})
         z = wait_for(s, lambda m: is_type("me")(m) and m["view"]["zoom"]["scale"] == 1)["view"]["zoom"]
         assert (z["w"], z["h"]) == (24, 30)
+    finally:
+        ws.close()
+
+
+def test_restore_of_a_removed_world_mode_keeps_the_rest(client):
+    # a page from before 2026-10-05 had 11 world modes: mode 9 is gone
+    view = {"world": {"mode": 9}, "zoom": {"open": True, "mode": 1, "x0": 200, "y0": 100}}
+    ws, s = connect(client, "ws-10", restore={"view": view})
+    try:
+        me = wait_for(s, is_type("me"))
+        assert me["view"]["world"]["mode"] == 0 and me["view"]["zoom"]["x0"] == 200
     finally:
         ws.close()
 

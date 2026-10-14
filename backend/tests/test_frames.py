@@ -37,7 +37,7 @@ def test_a_submit_while_busy_asks_for_a_refresh(wf, monkeypatch):
     release = threading.Event()
     drawing = threading.Event()
 
-    def slow_draw(pics, snap, evo):
+    def slow_draw(pics, snap, rows, evo):
         drawing.set()
         release.wait(10)
 

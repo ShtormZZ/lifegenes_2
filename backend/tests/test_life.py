@@ -173,6 +173,14 @@ def test_cuckoo_costs_2(w):
     assert cell(w, 200, MID)["Energy"] - cell(w, 100, MID)["Energy"] == 2
 
 
+def test_free_sensors_alltime_63_costs_4(w):
+    # user decision, 2026-10-06; was 8. Neither cell has sensors to pay for
+    put(w, 100, MID, dna={2: 1, 8: 63}, Mass=5, Life=5, Energy=100)
+    put(w, 200, MID, dna={2: 1}, Mass=5, Life=5, Energy=100)
+    run_iteration(w)
+    assert cell(w, 200, MID)["Energy"] - cell(w, 100, MID)["Energy"] == 4
+
+
 def _kin_around(w, x, n, kin=7):
     """n living neighbours of family `kin` above and below (x, MID)."""
     for y in (MID - 1, MID + 1)[:n]:
@@ -202,6 +210,28 @@ def test_child_16_moves_3_cheaper_per_kin(w):
         _kin_around(w, x, 2)
     run_iteration(w)
     assert cell(w, 100, MID)["Energy"] - cell(w, 200, MID)["Energy"] == 2 * 3
+
+
+@pytest.mark.parametrize("module, mass, fed, saved", [
+    (18, 2, False, 30), (18, 3, False, 0), (18, 2, True, 0),
+    (19, 4, False, 20), (19, 5, False, 0), (19, 4, True, 0),
+])
+def test_child_18_19_small_hungry_cells_move_cheaper(w, module, mass, fed, saved):
+    # user decision, 2026-10-06: 18 -30 below Mass 3, 19 -20 below Mass 5, with no food
+    w.envp[0]["BIOMatureEn"] = 255
+    for x, genes in ((100, {13: module}), (200, {})):
+        w.EnvO[x, MID] = 10 if fed else 0             # food 1 eats O
+        # DNA 17 = 0x11: always moves; DNA 18 = 0x40: to the right
+        put(w, x, MID, dna={2: 1, 17: 0x11, 18: 0x40, **genes}, Mass=mass, Life=mass, Energy=100)
+    run_iteration(w)
+    a, b = cell(w, 100, MID), cell(w, 200, MID)
+    assert a["NextMovie"] and b["NextMovie"]           # both moved
+    assert a["Energy"] - b["Energy"] == saved
+
+
+def test_child_module_gene_goes_up_to_19():
+    from lifegenes.constants import DNAVar
+    assert DNAVar[13] == 19
 
 
 def _starve(w, x, **fields):
@@ -436,6 +466,19 @@ def test_virus_spares_protected_cell(w):  # bug #8 fixed
     assert cell(w, 101, MID)["DNA"][4] == 0
 
 
+@pytest.mark.parametrize("mass, sheds", [(12, False), (13, True)])
+def test_emergency_eats_own_mass_above_twice_the_mature_mass(w, mass, sheds):
+    # emergency 1 (if Sensor 3: here no food): -1 Mass for Energy, only above
+    # 2 * BIOMatureAge = 12 (user decision, 2026-10-05; was above 6)
+    w.envp[0]["BIOMatureEn"] = 255                   # young: no childbirth to lose Mass on
+    for x, e12 in ((100, 1), (200, 0)):
+        w.EnvO[x, MID] = 0
+        put(w, x, MID, dna={2: 1, 12: e12, 23: 1}, Mass=mass, Life=mass, Energy=200)
+    run_iteration(w)
+    a, b = cell(w, 100, MID), cell(w, 200, MID)
+    assert (b["Mass"] - a["Mass"], w.EnvBI[100, MID] - w.EnvBI[200, MID]) == ((1, 1) if sheds else (0, 0))
+
+
 @pytest.mark.parametrize("module", [1, 2])
 def test_child_protection_costs_one_energy_per_mass(w, module):
     # not Delphi's flat -10: small children pay little (user decision, 2026-09-27)
@@ -448,17 +491,33 @@ def test_child_protection_costs_one_energy_per_mass(w, module):
         assert cell(w, x + 50, MID)["Energy"] - cell(w, x, MID)["Energy"] == fed_mass
 
 
-@pytest.mark.parametrize("alltime, saved", [(0, 9 - 1), (54, 7 - 1), (58, 12 - 1)])
-def test_child_14_mass_upkeep_is_one_until_adult(w, alltime, saved):
+@pytest.mark.parametrize("metab, age, past", [(0, 79, False), (0, 80, True),
+                                              (1, 43, False), (1, 44, True)])
+def test_adult_43_extends_the_lifetime_of_slow_metabolism(w, metab, age, past):
+    # +40 with x0.5 (user decision, 2026-10-06; was +100) and +20 with x0.75 on top of
+    # 40 and 24; sensor 8 (Age > Death Age, kept in Memory by gene 16) sees the age after
+    # this iteration's +1
+    put(w, 100, MID, dna={2: 1, 3: metab, 14: 43, 16: 1, 21: 8}, mature=True, Mass=20,
+        Life=20, Energy=200, LifeCount=age)
+    run_iteration(w)
+    assert h.FLAGS_GetMemory(cell(w, 100, MID)) == past
+
+
+@pytest.mark.parametrize("alltime, cost", [(0, 9), (54, 7), (58, 12)])
+@pytest.mark.parametrize("age, upkeep", [(0, 1), (5, 2)])
+def test_child_14_mass_upkeep_until_adult(w, alltime, cost, age, upkeep):
     # not in Delphi (user decision, 2026-09-28): 1 instead of 9 (no module),
-    # round(0.8 * 9) = 7 (54) or 12 (58 up to Mass 10)
+    # round(0.8 * 9) = 7 (54) or 12 (58 up to Mass 10); 2 after the first iteration of
+    # life (user decision, 2026-10-06)
     w.envp[0]["BIOMatureEn"] = 255                   # the young stay young
     at = {8: alltime} if alltime else {}
     for x, mature in ((100, False), (300, True)):
-        put(w, x, MID, dna={2: 1, 13: 14, **at}, mature=mature, Mass=9, Life=9, Energy=40)
-        put(w, x + 100, MID, dna={2: 1, **at}, mature=mature, Mass=9, Life=9, Energy=40)
+        put(w, x, MID, dna={2: 1, 13: 14, **at}, mature=mature, Mass=9, Life=9, Energy=40,
+            LifeCount=age)
+        put(w, x + 100, MID, dna={2: 1, **at}, mature=mature, Mass=9, Life=9, Energy=40,
+            LifeCount=age)
     run_iteration(w)
-    assert cell(w, 100, MID)["Energy"] - cell(w, 200, MID)["Energy"] == saved
+    assert cell(w, 100, MID)["Energy"] - cell(w, 200, MID)["Energy"] == cost - upkeep
     assert cell(w, 300, MID)["Energy"] == cell(w, 400, MID)["Energy"]   # adults pay
 
 
@@ -729,7 +788,8 @@ def test_sensor_81_is_a_blocked_move(w, next_movie, value):
 
 @pytest.mark.parametrize("attacker", [{14: 55}, {14: 56}, {14: 58}, {4: 10}])
 def test_every_kill_leaves_the_attack_flag(w, attacker):
-    # view 7 (wars) draws it on the free place; the scavengers, hell and the virus left none
+    # the statistics count it on the free place (World cruelty); the scavengers, hell and the
+    # virus left none
     w.envp[0]["BIOVirusVictimDeathChance"] = 100
     A = put(w, 100, MID, dna={2: 1, 7: 4, **attacker}, mature=True, Mass=10, Life=10, Energy=100)
     h.FLAGS_SetMemory(A, True)                           # hell (58) kills when it remembers
@@ -825,6 +885,32 @@ def test_child_9_heals_with_the_energy_it_has(w):
     a, b = cell(w, 100, MID), cell(w, 200, MID)
     assert a["Life"] == 10 and b["Life"] < 5
     assert b["Energy"] - a["Energy"] == 20
+
+
+# --- chemical resistance (user decision, 2026-10-05) -----------------------------------
+
+@pytest.mark.parametrize("dna, mature, co, o, biod", [
+    ({6: 3}, False, 3, 3, 0),
+    ({6: 4}, False, 0, 0, 3),
+    ({6: 5}, False, 2, 2, 1),
+    ({14: 5}, False, 3, 3, 2),                       # adult 5, from birth
+    ({14: 5}, True, 3 + 35, 3 + 35, 2 + 5),          # and when adult (BioDef 35)
+    ({14: 17}, True, 10 - 30, 10 - 30, 5 - 30),      # 30: Shock of 25 degrees, above 10
+    ({13: 3}, False, 8, 0, 0),
+    ({13: 4}, False, 0, 8, 0),
+    ({13: 6}, False, 10, 10, 5),
+    ({13: 13}, False, 5 + 2, 5 + 2, 3 + 2),          # 2: its Shock absorption
+])
+def test_chemical_resistance(w, dna, mature, co, o, biod):
+    w.envp[0]["BIOMatureEn"] = 255                   # the young stay young
+    for k, env in enumerate((w.EnvCO, w.EnvO, w.EnvBI)):
+        for x, genes in ((100 + 100 * k, {}), (150 + 100 * k, dna)):
+            put(w, x, MID, dna={2: 1, **genes}, mature=mature, Mass=200, Life=200, Energy=5000)
+            env[x, MID] = 35 + 50                     # 50 over BioDef, more than any resistance
+    run_iteration(w)
+    got = [int(cell(w, 150 + 100 * k, MID)["Life"]) - int(cell(w, 100 + 100 * k, MID)["Life"])
+           for k in range(3)]
+    assert got == [co, o, biod]
 
 
 # --- whole simulation ---------------------------------------------------------------
