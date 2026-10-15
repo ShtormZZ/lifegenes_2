@@ -555,13 +555,18 @@ def GetTxt(B, P, n, title=False):
             out = f"{tmp}{_FOOD[v]} -> {tmp - 1}{_FOOD_TO[v]} + 1 Mass ( +{gain} Energy{light})"
         elif v in (3, 6):
             gain = pas_round(int(P["BIOEX"]) * mbz)
+            # the prey fights back (user decision, 2026-10-15)
             out = {3: f"Predator ( +{gain} Energy per 1 Mass; eats a whole neighbor that is not a "
-                      "predator, attacks with chance 1 of 3)",
+                      "predator, attacks with chance 1 of 2; a neighbor with more Health fights "
+                      "back, 1 of 10 per 1 Health more, unless its Health is under half its "
+                      "Mass; beaten off: +1 Shock)",
                    6: f"Small predator ( +{gain} Energy per 1 Mass; eats a neighbor that is weak, "
                       "smaller or not mature)"}[v]
         elif v == 4:
-            # Delphi's text said "per 1 Mass"; the parasite gets this once per bite
-            out = (f"Parasite (takes {tmp - 1} Mass from a neighbor that is not a parasite, "
+            # Delphi's text said "per 1 Mass"; the parasite gets this once per bite.
+            # It bites a little (user decision, 2026-10-15)
+            bite = 1 if mbz <= 1 else tmp - 2
+            out = (f"Parasite (takes {bite} Mass from a neighbor that is not a parasite, "
                    f"+{pas_round(int(P['BIOEX']) * mbz)} Energy)")
         elif v == 99:
             out = "Super Virus"

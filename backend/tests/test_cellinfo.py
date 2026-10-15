@@ -61,8 +61,8 @@ def test_food_text(w):
     B = put(w, 5, 5, dna={2: 3, 3: 4})                     # x2: predator
     assert txt(w, B, 2).startswith(f"Predator ( +{2 * int(P(w)['BIOEX'])} Energy per 1 Mass;")
     assert ci.GetTxt(B, P(w), 2, title=True).startswith("Food: Predator")
-    B = put(w, 5, 5, dna={2: 4, 3: 4})                     # x2: parasite bites 3 Mass
-    assert txt(w, B, 2) == (f"Parasite (takes 3 Mass from a neighbor that is not a parasite, "
+    B = put(w, 5, 5, dna={2: 4, 3: 4})                     # x2: parasite bites 2 Mass
+    assert txt(w, B, 2) == (f"Parasite (takes 2 Mass from a neighbor that is not a parasite, "
                             f"+{2 * int(P(w)['BIOEX'])} Energy)")
 
 

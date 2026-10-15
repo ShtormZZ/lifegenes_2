@@ -137,6 +137,7 @@ def test_changing_the_world_needs_admin(client):
     assert anon.post("/api/control/step").status_code == 401
     assert anon.put("/api/autorestart", json={"on": False}).status_code == 401
     assert anon.put("/api/settings", json={"BIOMoveEn": 33}).status_code == 401
+    assert anon.put("/api/sync", json={"fps": 4}).status_code == 401
     anon.cookies.set(auth.COOKIE, "9999999999.forged")
     assert anon.post("/api/control/step").status_code == 401
     # watching is for everybody

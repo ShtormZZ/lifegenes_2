@@ -270,7 +270,8 @@ def test_ping_gets_a_pong_with_the_server_clock(client):
         before = time.time() * 1000
         s.send_json({"type": "ping", "id": 7})
         pong = wait_for(s, is_type("pong"))
-        assert pong["id"] == 7 and before - 1 <= pong["t"] <= time.time() * 1000 + 1
+        # the server's clock is steadier than time.time(), which steps by ~16 ms on Windows
+        assert pong["id"] == 7 and before - 20 <= pong["t"] <= time.time() * 1000 + 20
         s.send_json({"type": "ping", "id": "x"})
         assert "invalid literal" in wait_for(s, is_type("error"))["message"]
     finally:
@@ -367,3 +368,33 @@ def test_restore_brings_back_a_forgotten_view(client):
         assert wait_for(s, is_type("me"))["view"]["world"]["mode"] == 4
     finally:
         ws.close()
+
+
+def test_sync_sends_every_iteration_and_ends_with_the_page(client):
+    engine = client.app.state.engine
+    cid = "ws-sync"
+    headers = {"X-Client-Id": cid}
+    assert client.put("/api/sync", json={"fps": 5}, headers=headers).status_code == 422
+    ws, s = connect(client, cid)
+    try:
+        wait_for(s, picture_of("zoom"))
+        assert client.put("/api/sync", json={"fps": 8}, headers=headers).json()["sync"] == 8
+        client.post("/api/control/start")
+        # no acks: the packets of the iterations still come, every one, in order
+        got = [wait_for(s, picture_of("zoom", fmt="cells"))[0] for _ in range(6)]
+        client.post("/api/control/pause")
+        its = [h["its"] for h in got]
+        assert its[1:] == list(range(its[1], its[1] + 5))      # the first may be the usual one
+        assert all(b["at"] > a["at"] for a, b in zip(got[1:], got[2:]))
+    finally:
+        ws.close()
+    assert wait_for_engine(lambda: engine.sync_fps == 0 and engine.client(cid).sync == 0)
+
+
+def wait_for_engine(cond, timeout=5):
+    deadline = time.monotonic() + timeout
+    while not cond():
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.02)
+    return True

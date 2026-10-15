@@ -219,6 +219,23 @@ def autorestart(body: Toggle, request: Request):
     return engine.status(_cid(request))
 
 
+class Sync(BaseModel):
+    fps: int
+
+
+@app.put("/api/sync", dependencies=ADMIN)
+def sync(body: Sync, request: Request):
+    """Refresh > SYNC: the world at most `fps` iterations per second (engine.SYNC_FPS)
+    and the zoom packet of every iteration for this page, until it disconnects; 0 ends
+    it."""
+    engine = _engine(request)
+    try:
+        engine.set_sync(_cid(request), body.fps)
+    except ValueError as err:
+        raise HTTPException(422, str(err)) from None
+    return engine.status(_cid(request))
+
+
 @app.get("/api/frame")
 def frame(request: Request, kind: Literal["world", "zoom"] = "world",
           format: Literal["webp", "png"] = "webp",

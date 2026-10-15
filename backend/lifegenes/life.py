@@ -822,6 +822,7 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                 tmp = pas_trunc(Mbz * 2)  # amount of food eaten
 
             NoFood = True
+            Shock = 0  # from here: a predator beaten off takes some
             food = Bio.DNA[2]
             adult11 = DNA_HaveAdultModule(Bio, 11) and Mature
             adult9 = DNA_HaveAdultModule(Bio, 9) and Mature
@@ -845,7 +846,8 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                     Bio.Mass += 1
                     NoFood = False
             elif food == 3:  # predator
-                if pas_random(3) == 0 or adult9:
+                # 1 of 2 (user decision, 2026-10-15; was 1 of 3, Delphi's)
+                if pas_random(2) == 0 or adult9:
                     pos = LookForNearLife(BioMass, x, y, likepos, napr, q)
                     if pos > 0:
                         ypos = GetY(y, pos)
@@ -856,6 +858,21 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                             zzz = False
                             Bio.Actions = pos
                             FLAGS_SetAttack(V, True)
+                        # Prey healthier than the predator fights back: each Health point
+                        # more takes 1 of 10 off its chance, 10 more and it is safe. Weak prey
+                        # (Life under half its Mass) does not; a predator beaten off takes
+                        # +1 Shock (user decision, 2026-10-15). Health, not Mass: a small
+                        # healthy predator can eat a large old or sick cell (with Mass,
+                        # predators were 3 times rarer in test worlds: the young starved).
+                        if zzz and not BIO_LifeIsLow(V):
+                            # its own Health counts 1 less: the +1 it healed at the start
+                            # of its turn (user decision, 2026-10-15)
+                            stronger = np.int64(V.Life) - (np.int64(Bio.Life) - 1)
+                            if stronger > 0 and pas_random(10) < stronger:
+                                zzz = False
+                                Shock += 1
+                                Bio.Actions = pos
+                                FLAGS_SetAttack(V, True)
                         if zzz and DNA_IsPoison(V):
                             Bio.Life -= V.Mass * 2
                         if zzz:
@@ -869,18 +886,21 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                             V.Actions = 55
                             NoFood = False
             elif food == 4:  # parasite
+                # it bites a little: 1 Mass at metabolism up to x1, 1 less than the
+                # food amount above that (user decision, 2026-10-15; was tmp - 1)
+                bite = 1 if Mbz <= 1 else tmp - 2
                 pos = LookForNearLife(BioMass, x, y, likepos, napr, q)
                 if pos > 0:
                     ypos = GetY(y, pos)
                     xpos = GetX(x, pos)
                     V = BioMass[xpos, ypos]
                     zzz = ((not FLAGS_GetIsNew(V)) and V.DNA[2] != 4
-                           and not DNA_IsAntiPredator(V) and V.Mass >= tmp - 1)
+                           and not DNA_IsAntiPredator(V) and V.Mass >= bite)
                     if zzz and DNA_IsPoison(V):
                         Bio.Life -= 3
                     if zzz:
-                        _lose_mass(P, V, tmp - 1)
-                        Bio.Mass = Bio.Mass + tmp - 1
+                        _lose_mass(P, V, bite)
+                        Bio.Mass = Bio.Mass + bite
                         if adult9:
                             Enrgy += pas_round(P.BIOModEnergy * Mbz * 4)
                         if adult11:
@@ -948,8 +968,6 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                     NoFood = False
             FoodAct = Bio.Actions  # the food's attack, if any (see after the adult modules)
 
-            Shock = 0
-
             # --- child module ---
             Hibernate = False
             if (not Mature) and Bio.DNA[13] > 0:
@@ -975,10 +993,10 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                     DefBioD = u8(DefBioD + 5)
                     Enrgy -= 8
                 elif c13 == 7:
-                    Shock = -3
+                    Shock -= 3
                     Enrgy -= 4
                 elif c13 == 8:
-                    Shock = -6
+                    Shock -= 6
                     Enrgy -= 6
                 elif c13 == 9:
                     # the Energy it has, not only this iteration's income (user decision,
@@ -1003,7 +1021,7 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                     DefO = u8(DefO + 5)
                     DefBioD = u8(DefBioD + 3)
                     MoveDiscount += 3
-                    Shock = -2
+                    Shock -= 2
                     Enrgy -= 10
                 # 14: free mass maintenance (BIO_MassUpkeep). Not in Delphi, whose child
                 # modules end at 13 (user decision, 2026-09-28).

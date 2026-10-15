@@ -50,6 +50,8 @@ export const api = {
   species: () => getJson('/api/info/species'),
   control: async (name) => (await request(`/api/control/${name}`, { method: 'POST' })).json(),
   autorestart: (on) => sendJson('/api/autorestart', 'PUT', { on }),
+  // Admin, Refresh > SYNC: the world at `fps` and the zoom of every iteration; 0 ends it
+  sync: (fps) => sendJson('/api/sync', 'PUT', { fps }),
   cellDetails: () => getJson('/api/cell/details'),
   // Admin sign-in (/admin): { admin, admin_enabled }; the session is an HttpOnly cookie
   me: () => getJson('/api/me'),

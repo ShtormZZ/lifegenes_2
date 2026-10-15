@@ -52,10 +52,24 @@ export function connectLive({ hello, onOpen, onClose, onMessage, onPicture, onBy
     };
     socket.onclose = () => {
       onClose();
+      if (leaving) return;
       setTimeout(open, retry);
       retry = Math.min(Math.max(retry * 2, RETRY_MIN_MS), RETRY_MAX_MS);
     };
   };
+
+  // A page that is left closes its connection at once, also when the browser keeps it to
+  // come back to (back-forward cache): left open, it kept its SYNC and its id going.
+  let leaving = false;
+  window.addEventListener('pagehide', () => {
+    leaving = true;
+    socket?.close();
+  });
+  window.addEventListener('pageshow', (e) => {
+    if (!e.persisted) return;
+    leaving = false;
+    if (socket?.readyState === WebSocket.CLOSED) open();
+  });
 
   open();
   return { send };

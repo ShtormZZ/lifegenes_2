@@ -5,9 +5,13 @@ import {
 } from './graphs.js';
 import { CellsView } from './cells2.js';
 import { NET_CAPACITY, NET_POINT_MS, createNetStats } from './netstats.js';
+import { Playout } from './playout.js';
 import { connectLive } from './ws.js';
 
 const DEFAULT_FRAME_INTERVAL_MS = 500;
+// Refresh > SYNC n fps, for the admin: the world at most n iterations a second and the
+// zoom of every iteration (engine.SYNC_FPS)
+const SYNC_FPS = [2, 4, 8];
 
 const $ = (id) => document.getElementById(id);
 
@@ -134,6 +138,7 @@ function buildAdmin() {
   });
   $('actions').prepend(actions);
   document.body.classList.add('is-admin');
+  addSyncOptions();
   initPerf();
   if (lastStatus) renderStatus(lastStatus);
 }
@@ -539,6 +544,12 @@ const ctx = canvas.getContext('2d');
 // look "v2"; Delphi's frames, "v1", are left to the server tools).
 const zoomCanvas = $('zoom');
 const zoomView = new CellsView(zoomCanvas);
+// its packets, each played at its time (playout.js)
+const zoomPlayout = new Playout((header, bytes, when) => {
+  if (!me?.view?.zoom.open) return;
+  zoomView.update(header, bytes, when);
+  net?.pictureShown(header.t);
+});
 // The selected cell enlarged in the Current Cell panel, drawn the same way.
 const cellView = new CellsView($('cell-view'));
 let lastCellView = null; // the view data it shows, to redraw only on a change
@@ -547,28 +558,56 @@ const ZOOM_CELL_PX = 11;
 // A zoomed cell on the page, px; the server's `scale` (2: right click) makes it larger.
 const ZOOM_CELL_CSS = 16;
 
-// A <select> backed by localStorage; returns a getter for the current numeric value.
-function storedSelect(id, key, fallback) {
-  const select = $(id);
-  let value = Number(storageGet(key) ?? fallback);
-  select.value = String(value);
-  if (select.value !== String(value)) {
-    value = fallback;
-    select.value = String(value);
-  }
-  select.addEventListener('change', () => {
-    value = Number(select.value);
-    storageSet(key, String(value));
-  });
-  return () => value;
+// Refresh: the time between pictures, ms, or for the admin "sync<n>" (SYNC_FPS). The
+// choice is kept as it was made: SYNC comes back once the admin's options are there.
+const refreshSelect = $('frame-interval');
+let refresh = storageGet('frameInterval') ?? String(DEFAULT_FRAME_INTERVAL_MS);
+let syncSent = 0; // the SYNC pace the server has for this page
+
+function showRefresh() {
+  refreshSelect.value = refresh;
+  if (refreshSelect.value !== refresh) refreshSelect.value = String(DEFAULT_FRAME_INTERVAL_MS);
 }
 
-const frameInterval = storedSelect('frame-interval', 'frameInterval', DEFAULT_FRAME_INTERVAL_MS);
-// The zoom animations fill the time between pictures; it starts from the interval.
-zoomView.setPeriod(frameInterval());
-$('frame-interval').addEventListener('change', () => {
+// the SYNC pace chosen, 0: an interval
+function syncFps() {
+  const m = /^sync(\d+)$/.exec(refreshSelect.value);
+  return m ? Number(m[1]) : 0;
+}
+
+// the time between pictures, ms: as chosen, or the beat of SYNC
+function frameInterval() {
+  const fps = syncFps();
+  return fps ? 1000 / fps : Number(refreshSelect.value);
+}
+
+// Tell the server and the zoom (its animations fill the time between pictures).
+function applyRefresh() {
   live.send({ type: 'interval', ms: frameInterval() });
   zoomView.setPeriod(frameInterval());
+  const fps = syncFps();
+  if (isAdmin && fps !== syncSent) {
+    syncSent = fps;
+    api.sync(fps).then(renderStatus, (e) => {
+      syncSent = 0; // the server ends it when the page goes; a 401 ends the sign-in
+      commandFailed(e);
+    });
+  }
+}
+
+// The admin's choices: SYNC 2, 4 and 8 fps after the intervals.
+function addSyncOptions() {
+  for (const fps of SYNC_FPS) refreshSelect.add(new Option(`SYNC ${fps} fps`, `sync${fps}`));
+  showRefresh();
+  applyRefresh();
+}
+
+showRefresh();
+zoomView.setPeriod(frameInterval());
+refreshSelect.addEventListener('change', () => {
+  refresh = refreshSelect.value;
+  storageSet('frameInterval', refresh);
+  applyRefresh();
 });
 let still = null; // the last world picture, kept to redraw the selection mark
 
@@ -603,10 +642,7 @@ function redrawStill() {
 async function onPicture(header, blob) {
   if (header.kind === 'zoom') {
     // cell records, drawn and animated here; anything else is not for this page
-    if (header.fmt === 'cells' && me?.view?.zoom.open) {
-      zoomView.update(header, blob);
-      net?.pictureShown(header.t);
-    }
+    if (header.fmt === 'cells' && me?.view?.zoom.open) zoomPlayout.push(header, blob);
   } else {
     try {
       showWorld(await createImageBitmap(blob));
@@ -622,6 +658,7 @@ async function onPicture(header, blob) {
 document.addEventListener('visibilitychange', () => {
   live.send({ type: 'visible', on: !document.hidden });
   if (document.hidden) {
+    zoomPlayout.clear();
     zoomView.stop();
     cellView.stop();
   } else {
@@ -711,7 +748,10 @@ function renderView(view) {
   zoomPanel.style.setProperty('--zoom-w', z.w);
   zoomPanel.style.setProperty('--zoom-h', z.h);
   zoomPanel.style.setProperty('--zoom-cell', `${ZOOM_CELL_CSS * (z.scale || 1)}px`);
-  if (!z.open) zoomView.clear();
+  if (!z.open) {
+    zoomPlayout.clear();
+    zoomView.clear();
+  }
   if (!zoomDrag) placeZoomBox(z.x0, z.y0);
   if (!zoomFull && z.open !== zoomWindowOpen) { // remembered for leaving full screen
     zoomWindowOpen = z.open;
@@ -1456,7 +1496,8 @@ const live = connectLive({
   onOpen() {
     liveOpen = true;
     setConnection(true);
-    live.send({ type: 'interval', ms: frameInterval() });
+    syncSent = 0; // the server ended SYNC with the last connection
+    applyRefresh();
     live.send({ type: 'visible', on: !document.hidden });
     live.send({ type: 'zoom', vis: 'v2' }); // a view restored from an older page may say v1
   },

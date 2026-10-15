@@ -20,7 +20,8 @@ Server -> page:
   `t`: the server's clock when it went, as in pong), the header, then the image bytes. `kind` is "world" (the world picture) or "zoom" (the
   zoom window: v1, `count` animation frames stacked vertically; v2, fmt "cells": the cell
   records of zoom2.CELL_DTYPE, `w` x `h` with the border, header {x0, y0, w, h, stride,
-  sun}; `sun`: the light of each row, `h` values).
+  sun, at}; `sun`: the light of each row, `h` values; `at`: the server's clock when the
+  window was taken from the world, by which the page plays the packets).
 
 Messages are compressed when the browser agrees (permessage-deflate, on by default in
 uvicorn): the zoom's cell records shrink several times, the pictures (WebP) hardly.
@@ -43,6 +44,11 @@ from what the page was last sent). The world picture and the stats go only to a 
 that shows them: hidden, they cost ~200 KB/s for nothing (2026-10-07), and nobody
 watching the world spares the drawing (engine.set_watching). Everything that takes the
 simulation lock runs in worker threads, so the event loop never waits for an iteration.
+
+SYNC (an admin's page, PUT /api/sync; engine.set_sync): while the world runs, the zoom
+packets are the ones the engine made after each iteration, all of them in order, sent as
+they come without waiting for acks; the usual ones only while it stands. The page's SYNC
+ends when it disconnects.
 """
 import asyncio
 import json
@@ -52,6 +58,7 @@ import time
 
 from fastapi import WebSocket, WebSocketDisconnect
 
+from .engine import server_ms
 from .render import ZOOM, ZOOM_COLS, ZOOM_ROWS, PicH, PicW
 
 log = logging.getLogger(__name__)
@@ -63,11 +70,6 @@ MAX_INTERVAL_S = 10.0
 ACK_TIMEOUT_S = 5.0           # a picture never acknowledged no longer blocks the next
 HELLO_TIMEOUT_S = 5.0
 KINDS = ("world", "zoom")
-
-
-def server_ms():
-    """The server's clock for `t` in pongs and picture headers: ms since the epoch."""
-    return round(time.time() * 1000, 1)
 
 
 def picture_message(meta, data):
@@ -84,7 +86,7 @@ class Stream:
         self.last_key = None          # of the last picture made
         self.sent_at = 0.0
         self.task = None              # making the next picture
-        self.ready = None             # (meta, data) of a picture made and not sent yet
+        self.ready = None             # (key, meta, data) of a picture made and not sent yet
 
 
 class Session:
@@ -164,13 +166,14 @@ class Session:
             if text is not None:
                 await self.ws.send_text(text)
                 self.sent_me = text
+            await self._send_sync()
             timeout = None
             for s in self.streams.values():
                 if s.ready is not None and not self.shows(s.kind):
                     s.ready = None            # hidden meanwhile: send a new one on return
                     s.last_key = None
                 if s.ready is not None:
-                    (meta, data), s.ready = s.ready, None
+                    (_, meta, data), s.ready = s.ready, None
                     s.acked = False
                     s.sent_at = time.monotonic()
                     # built per page for its `t`: a copy of the bytes, microseconds
@@ -183,9 +186,31 @@ class Session:
             except TimeoutError:
                 pass
 
+    async def _send_sync(self):
+        """SYNC: the zoom packets of the iterations, every one in order, as soon as they
+        are made and without waiting for acks: the page plays them at their pace. A packet
+        made the usual way (while the world stands) and not newer than one sent here is
+        dropped: that one shows the same or later."""
+        q = self.client.sync_packets
+        if not q:
+            return
+        if not self.shows("zoom"):
+            q.clear()                         # hidden: nothing to play
+            return
+        s = self.streams["zoom"]
+        while q:
+            key, meta, data = q.popleft()
+            s.last_key = key
+            s.sent_at = time.monotonic()
+            await self.ws.send_bytes(picture_message({**meta, "t": server_ms()}, data))
+            if s.ready is not None and (s.ready[0] == key or s.ready[1].get("at", 0) <= meta["at"]):
+                s.ready = None
+
     def _schedule(self, s):
         """Start making the next picture of stream `s` if it is due. Returns the seconds
         until it may be, or None to wait for a change."""
+        if s.kind == "zoom" and self.client.sync and self.engine.running:
+            return None                       # SYNC: the iterations' own packets (_send_sync)
         now = time.monotonic()
         if not s.acked:
             if now - s.sent_at < ACK_TIMEOUT_S:
@@ -205,9 +230,8 @@ class Session:
         try:
             packet = await asyncio.to_thread(self.engine.frame_packet, self.cid, s.kind)
             if packet is not None and packet[0] != s.last_key:
-                key, meta, data = packet
-                s.last_key = key
-                s.ready = (meta, data)
+                s.last_key = packet[0]
+                s.ready = packet
         except Exception:
             log.exception("picture %s for %s", s.kind, self.cid)
         finally:
@@ -302,6 +326,8 @@ class Session:
         finally:
             self.client.connections -= 1
             self.client.watching = False
+            if not self.client.connections:
+                self.engine.set_sync(self.cid, 0)     # SYNC ends with its page
             for s in self.streams.values():
                 if s.task is not None:
                     s.task.cancel()

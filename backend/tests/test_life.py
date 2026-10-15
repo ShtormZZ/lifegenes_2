@@ -446,6 +446,57 @@ def test_predator_eats_neighbour(w):
     assert cell(w, 100, MID)["Mass"] >= 7
 
 
+def _predator_meals(w, prey_mass, prey_life, hunts_always=True, tries=200):
+    """How many of `tries` fights (seeds) a predator wins against a neighbour. The predator
+    has Mass 4 and Health 3: 4 when it attacks, as every cell heals 1 at its turn's start,
+    and that 1 does not count in the fight."""
+    saved = [a.copy() for a in (w.BioMass, w.EnvO, w.EnvCO, w.EnvBI)]
+    meals = 0
+    for k in range(tries):
+        for a, s in zip((w.BioMass, w.EnvO, w.EnvCO, w.EnvBI), saved):
+            a[...] = s
+        # seeds spread out: the RNG's draws after seeds 1, 2, 3... are correlated
+        seed_rng(1 + (k * 2654435761) % 2147483647)
+        put(w, 100, MID, dna={2: 3, 14: 9 if hunts_always else 12}, mature=True, Mass=4, Life=3,
+            Energy=50)
+        put(w, 101, MID, dna={2: 0}, mature=True, Mass=prey_mass, Life=prey_life, Energy=50)
+        run_iteration(w)
+        meals += bool(cell(w, 101, MID)["free"])
+    return meals
+
+
+def test_healthier_prey_fights_the_predator_off(w):
+    # 10 Health more: always (user decision, 2026-10-15); the predator takes +1 Shock, seen
+    # below full Health (every cell heals 1 an iteration, up to its Mass)
+    put(w, 100, MID, dna={2: 3, 14: 9}, mature=True, Mass=4, Life=3, Energy=50)  # 4 at its turn
+    put(w, 101, MID, dna={2: 0}, mature=True, Mass=14, Life=14, Energy=50)
+    put(w, 200, MID, dna={2: 3, 14: 9}, mature=True, Mass=4, Life=3, Energy=50)  # alone
+    run_iteration(w)
+    prey = cell(w, 101, MID)
+    assert not prey["free"] and prey["Mass"] >= 14
+    assert cell(w, 100, MID)["Actions"] == 4                       # attacked to the right
+    assert cell(w, 200, MID)["Life"] - cell(w, 100, MID)["Life"] == 1
+
+
+def test_weak_prey_does_not_fight_back(w):
+    assert _predator_meals(w, 14, 6, tries=20) == 20                # Health under half its Mass
+
+
+def test_prey_5_healthier_fights_back_half_the_time(w):
+    assert 80 <= _predator_meals(w, 8, 8) <= 120                    # 1 of 10 per 1 Health more
+    assert _predator_meals(w, 3, 3, tries=20) == 20                 # as healthy: no fight
+    assert 165 <= _predator_meals(w, 4, 4) <= 195                   # 1 more: 1 of 10
+
+
+def test_small_healthy_predator_eats_a_large_sick_cell(w):
+    # Health, not Mass: Mass 20 is 16 more than the predator's, Health 10 only 7 more
+    assert 45 <= _predator_meals(w, 20, 10) <= 75                   # 3 of 10
+
+
+def test_predator_attacks_with_chance_1_of_2(w):
+    assert 80 <= _predator_meals(w, 3, 3, hunts_always=False) <= 120  # was 1 of 3
+
+
 def test_virus_infects_neighbour(w):
     w.envp[0]["BIOVirusVictimDeathChance"] = 0
     w.envp[0]["BioMut"] = 0
@@ -838,6 +889,26 @@ def test_gift_stops_at_the_energy_cap(w):
     put(w, 99, MID, dna={1: 7, 2: 1}, mature=True, Mass=1, Life=1, Energy=cap)
     run_iteration(w)
     assert cell(w, 99, MID)["Energy"] == cap
+
+
+@pytest.mark.parametrize("metabolism, bite", [(0, 1), (2, 1), (3, 1), (4, 2), (5, 3)])
+def test_parasite_bites_a_little(w, metabolism, bite):
+    # 1 Mass up to x1, 1 less than the food amount above (user decision, 2026-10-15; was
+    # 1, 1, 1, 2, 3, 4)
+    w.EnvO[99, MID] = 0
+    put(w, 100, MID, dna={1: 7, 2: 4, 3: metabolism}, mature=True, Mass=10, Life=10, Energy=100)
+    put(w, 99, MID, dna={1: 8, 2: 1}, mature=True, Mass=5, Life=5, Energy=100)
+    run_iteration(w)
+    assert cell(w, 99, MID)["Mass"] == 5 - bite
+
+
+def test_parasite_bites_a_cell_as_small_as_its_bite(w):
+    # x2 bites 2: a cell of Mass 2 is eaten up (before, it needed 3)
+    w.EnvO[99, MID] = 0
+    put(w, 100, MID, dna={1: 7, 2: 4, 3: 4}, mature=True, Mass=10, Life=10, Energy=100)
+    put(w, 99, MID, dna={1: 8, 2: 1}, mature=True, Mass=2, Life=2, Energy=100)
+    run_iteration(w)
+    assert cell(w, 99, MID)["free"]
 
 
 def test_parasite_takes_health_with_the_mass(w):

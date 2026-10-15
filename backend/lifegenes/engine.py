@@ -8,6 +8,10 @@ the HTTP server stays responsive while the world runs.
 The world is shared; the view is per client (`Client`, keyed by the id the browser sends):
 view mode, zoom window, Inspect and the selected cell. The world view pictures are drawn
 for all clients at once by `frames.WorldFrames`.
+
+SYNC (set_sync, an admin's page): the world runs at most SYNC_FPS iterations per second,
+and that page gets the zoom packet of every iteration (Client.sync_packets), not one
+collecting the events of several.
 """
 import logging
 import threading
@@ -43,6 +47,45 @@ STALE_WAIT_S = 2.0
 # A client that has not been heard of for this long is forgotten.
 CLIENT_TTL_S = 3600.0
 
+# SYNC, the cinema mode (user decision, 2026-10-14): an admin's page asks the world to run
+# at one of these paces (iterations per second, or slower when an iteration takes longer)
+# and gets the zoom packet of every iteration, for smooth videos. The slowest page that
+# asked sets the pace; it ends when the page disconnects.
+SYNC_FPS = (2, 4, 8)
+# Packets of iterations a SYNC page has not been sent yet; the oldest are dropped.
+SYNC_QUEUE = 24
+
+
+def _epoch():
+    """The epoch on the monotonic clock. time.time() steps by ~16 ms on Windows (Python
+    3.12), which made the beat of SYNC packets uneven by as much (2026-10-14): taken just as
+    it steps, the offset is right to a fraction of a ms."""
+    t = time.time()
+    while (now := time.time()) == t:
+        pass
+    return now - time.monotonic()
+
+
+_EPOCH = _epoch()
+
+
+def server_ms(mono=None):
+    """The server's clock for pongs and pictures: ms since the epoch, steady to a
+    fraction of a ms; `mono`: a time.monotonic() value instead of now."""
+    return round(((time.monotonic() if mono is None else mono) + _EPOCH) * 1000, 1)
+
+
+def cells_packet(v, sl, events, sun, its, at):
+    """(meta, bytes) of a v2 zoom packet of View `v` from what was taken under the lock:
+    zoom_slice, take_events, zoom_sun, the iteration and when (`at`, server_ms: the page
+    plays the packets by it)."""
+    data = v.cells_packet(sl, events)
+    W = sl[0][0]
+    meta = {"kind": "zoom", "vis": "v2", "fmt": "cells", "count": 1, "its": its, "at": at,
+            "x0": sl[2], "y0": sl[3], "w": W.shape[0], "h": W.shape[1],
+            "stride": CELL_DTYPE.itemsize, "sun": sun}
+    return meta, data
+
 
 def hint_message(its, message):
     """Label7 hints for new users. Delphi: Unit1.pas, TForm1.WorkFlow."""
@@ -68,6 +111,8 @@ class Client:
         self.watching = False            # has a live connection and shows the world picture
         self.fresh = True                # created, and not yet restored or connected
         self.connections = 0             # open WebSockets (hub.Session): at most one
+        self.sync = 0                    # SYNC fps this page asked for (SYNC_FPS), 0: off
+        self.sync_packets = deque(maxlen=SYNC_QUEUE)  # SYNC: (key, meta, bytes) per iteration
 
     def say(self, text):
         self.message = text
@@ -105,6 +150,7 @@ class Engine:
         self._last_frame_request = 0.0
         self._clients = {}
         self._clients_lock = threading.Lock()
+        self._next_at = None                  # SYNC: when the next iteration is due (monotonic)
 
     # --- lifecycle -------------------------------------------------------------------
 
@@ -198,6 +244,25 @@ class Engine:
     def set_autorestart(self, on):
         self.autorestart = bool(on)
 
+    def set_sync(self, cid, fps):
+        """SYNC for client `cid`'s page: `fps` of SYNC_FPS, or 0 to end it. Raises
+        ValueError for any other pace."""
+        fps = int(fps)
+        if fps and fps not in SYNC_FPS:
+            raise ValueError(f"SYNC pace must be one of {SYNC_FPS}")
+        c = self.client(cid)
+        c.sync = fps
+        c.sync_packets.clear()
+        with self._cond:
+            self._cond.notify()       # the loop may be waiting for the old pace
+
+    @property
+    def sync_fps(self):
+        """The world's pace under SYNC: the slowest of the connected pages that asked for
+        it; 0: as fast as it goes."""
+        paces = [c.sync for c in list(self._clients.values()) if c.sync and c.connections]
+        return min(paces) if paces else 0
+
     def message_for(self, c):
         """Label7 as client `c` sees it: its own click caption or the world's message,
         whichever is newer."""
@@ -211,7 +276,7 @@ class Engine:
     def _base_status(self):
         return {"ready": self.ready, "error": self.error, "running": self.running,
                 "autorestart": self.autorestart, "speed": round(self.speed, 1),
-                "its": 0, "cells": 0, "indicators": {}}
+                "sync": self.sync_fps, "its": 0, "cells": 0, "indicators": {}}
 
     def _fill_world(self, st):
         """The shared part of the status that needs the world. Caller holds the lock."""
@@ -335,12 +400,9 @@ class Engine:
                     events = v.take_events() if v2 else None
                     sun = v.zoom_sun(self.sim.world) if v2 else None
                     its = int(self.sim.world.Its)
-                    x0, y0 = v.V_XWin, v.V_YWin
+                    at = server_ms()
                 if v2:
-                    data = v.cells_packet(sl, events)
-                    meta = {"kind": "zoom", "vis": "v2", "fmt": "cells", "count": 1, "its": its,
-                            "x0": x0, "y0": y0, "w": sl[0][0].shape[0], "h": sl[0][0].shape[1],
-                            "stride": CELL_DTYPE.itemsize, "sun": sun}
+                    meta, data = cells_packet(v, sl, events, sun, its, at)
                 else:
                     frames = v.zoom_frames(sl)
                     data = ENCODERS[fmt](frames)
@@ -524,8 +586,14 @@ class Engine:
 
         while True:
             with self._cond:
-                while not self._commands and not self.running and not self._stop:
-                    self._cond.wait()
+                while not self._commands and not self._stop:
+                    if not self.running:
+                        self._cond.wait()
+                        continue
+                    rest = self._rest()
+                    if rest <= 0:
+                        break
+                    self._cond.wait(rest)     # SYNC: until the next iteration is due
                 if self._stop:
                     return
                 commands = list(self._commands)
@@ -537,8 +605,8 @@ class Engine:
                     self._apply(name, arg)
                 finally:
                     done.set()
-            if self.running:
-                self._iteration()
+            if self.running and self._rest() <= 0:
+                self._iteration(at=server_ms(self._beat()))
             self._update_speed()
             self._emit()
             if self._its_done > its:
@@ -601,9 +669,11 @@ class Engine:
                 self._season = None
                 self._world_changed()  # show the new world (Delphi waits for Start)
 
-    def _iteration(self):
+    def _iteration(self, at=None):
+        """One iteration; `at`: when it was due (server_ms), for its SYNC packets."""
         sim = self.sim
         perf = self.perf
+        at = server_ms() if at is None else at
         t = time.perf_counter()
         with self._lock:
             t1 = time.perf_counter()
@@ -623,7 +693,10 @@ class Engine:
                 self._season = None
             t3 = time.perf_counter()
             self._world_changed()
-            perf.add("handover", time.perf_counter() - t3)
+            t4 = time.perf_counter()
+            perf.add("handover", t4 - t3)
+            self._sync_packets(at)
+            perf.add("zoom", time.perf_counter() - t4)
         self._speed_its += 1
         self._its_done += 1
 
@@ -633,6 +706,44 @@ class Engine:
             v = c.view
             if c.connections and v.zoom_on and v.zoom_vis == "v2":
                 v.accumulate(self.sim.world)
+
+    def _sync_packets(self, at):
+        """SYNC: the zoom packet of this iteration for each page that asked for it, queued
+        in the order of the iterations for the hub to send them all. `at`: when the
+        iteration was due, so that the packets go by the beat. After _world_changed, so
+        that its key is the one frame_packet would give. Caller holds the lock."""
+        w = self.sim.world
+        for c in list(self._clients.values()):
+            v = c.view
+            if not (c.sync and c.connections and v.zoom_on and v.zoom_vis == "v2"):
+                continue
+            key = ("zoom", self._world_serial, v.zoom_serial, "cells")
+            meta, data = cells_packet(v, v.zoom_slice(w), v.take_events(), v.zoom_sun(w),
+                                      int(w.Its), at)
+            c.sync_packets.append((key, meta, data))
+
+    def _rest(self):
+        """Seconds until the next iteration is due: under SYNC, a beat of 1 / fps; 0 when
+        it is due, or without SYNC."""
+        if self._next_at is None or not self.sync_fps:
+            return 0
+        return self._next_at - time.monotonic()
+
+    def _beat(self):
+        """An iteration begins: when it was due (monotonic), and under SYNC when the next
+        one is. The beat stays steady; an iteration that begins late (the one before took
+        longer than the beat, or the pace was just set) starts it again from now, without
+        hurrying to catch up."""
+        now = time.monotonic()
+        fps = self.sync_fps
+        if not fps:
+            self._next_at = None
+            return now
+        period = 1 / fps
+        due = self._next_at
+        base = due if due is not None and now - due < period / 4 else now
+        self._next_at = base + period
+        return base
 
     def _after_run(self):
         """WorkFlow draws once more after its loop ends (Pause, Step). The last iteration

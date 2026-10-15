@@ -272,3 +272,53 @@ def test_zoom_v2_packets_carry_the_events(engine):
     finally:
         engine.set_zoom(C, scale=1)
         c.connections -= 1
+
+
+def test_sync_paces_the_world_and_queues_a_packet_per_iteration(engine):
+    import statistics
+    import numpy as np
+    from lifegenes.zoom2 import CELL_DTYPE
+    engine.command("pause")
+    c = engine.client(C)
+    c.connections += 1                         # SYNC is for a connected page
+    try:
+        engine.set_zoom(C, open=True, vis="v2")
+        engine.set_sync(C, 8)
+        assert engine.status(C)["sync"] == 8
+        its0 = engine.status(C)["its"]
+        engine.command("start")
+        time.sleep(1.5)
+        engine.command("pause")
+        its = engine.status(C)["its"] - its0
+        assert 6 <= its <= 1.5 * 8 + 2         # at most 8 a second
+        # a packet of every iteration, in order, by the beat of 125 ms
+        packets = list(c.sync_packets)
+        assert [m["its"] for _, m, _ in packets] == list(range(its0 + 1, its0 + its + 1))
+        gaps = [b[1]["at"] - a[1]["at"] for a, b in zip(packets, packets[1:])]
+        assert abs(statistics.median(gaps) - 125) < 5
+        # each took the events of its iteration: none are left for the usual packet
+        recs = np.frombuffer(engine.frame_packet(C, "zoom")[2], CELL_DTYPE)
+        assert not (recs["ev"] != 0).any()
+        engine.set_sync(C, 0)
+        assert engine.status(C)["sync"] == 0 and not c.sync_packets
+    finally:
+        engine.set_sync(C, 0)
+        c.connections -= 1
+
+
+def test_sync_pace_is_the_slowest_connected_page(engine):
+    a, b = engine.client("sync-a"), engine.client("sync-b")
+    try:
+        engine.set_sync("sync-a", 8)
+        engine.set_sync("sync-b", 2)
+        assert engine.sync_fps == 0            # nobody connected
+        a.connections += 1
+        assert engine.sync_fps == 8
+        b.connections += 1
+        assert engine.sync_fps == 2
+        with pytest.raises(ValueError):
+            engine.set_sync("sync-a", 5)
+    finally:
+        for cid, c in (("sync-a", a), ("sync-b", b)):
+            engine.set_sync(cid, 0)
+            c.connections = 0

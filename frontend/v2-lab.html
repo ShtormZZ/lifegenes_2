@@ -30,7 +30,8 @@
       <option value="2000">2 s</option>
       <option value="2600" selected>2.6 s</option>
     </select>
-    (the time between packets: the animations take a share of it, a move all of it).</p>
+    (the time between packets: the animations take a share of it, a move and growth all of it).
+    The cells with two states change them every packet.</p>
   <div class="row">
     <div class="stage" id="stage"><canvas id="big"></canvas></div>
     <div class="side">
@@ -43,7 +44,7 @@
     import { CellsView, F, EV } from '/cells2.js';
 
     const COLS = 9;           // samples per row; a free cell between samples
-    const ROWS = 15;
+    const ROWS = 18;
     const IW = COLS * 2;      // inner window size in cells
     const IH = ROWS * 2 - 1 + 1;
     const W = IW + 2;         // with the border
@@ -59,8 +60,15 @@
         bytes[o + 16] = 8 + Math.round(26 * ly / H);   // BIOD
       }
     }
+    // the packets take turns: this one, then bytes2 (a cell with a second state: f2)
+    const bytes2 = bytes.slice();
 
-    function cell(lx, ly, f) {
+    function cell(lx, ly, f, f2 = f) {
+      put(bytes, lx, ly, f);
+      put(bytes2, lx, ly, f2);
+    }
+
+    function put(bytes, lx, ly, f) {
       const o = (ly * W + lx) * STRIDE;
       const mass = f.mass ?? 6;
       bytes[o] = (f.dead ? 0 : F.ALIVE) | (f.flags ?? F.MATURE);
@@ -143,6 +151,33 @@
       ['going up', { mass: 14, flags: F.MATURE | F.MEMORY, at: [10, 43], mods: [0, 12, 40], ev: EV.MOVE, moveDir: 1 }],
       ['wants left', { mass: 14, at: [10, 43], mods: [0, 12, 40], face: 3 }],
       ['young, going right', { mass: 10, flags: 0, at: [47, 0], mods: [7, 0, 0], ev: EV.MOVE, moveDir: 4 }],
+      // two states, a packet each: the size grows (and shrinks) over the time between
+      // packets; without a move a cell stays turned; a newborn faces away from its parent
+      ['grows 4 ↔ 14', { mass: 4, sensors: 2, at: [10, 0], mods: [0, 12, 40] }, { mass: 14, sensors: 2, at: [10, 0], mods: [0, 12, 40] }],
+      ['grows 2 ↔ 20', { food: 3, mass: 2 }, { food: 3, mass: 20 }],
+      ['went left, stands', { mass: 14, at: [10, 43], mods: [0, 12, 40], sensors: 2, ev: EV.MOVE, moveDir: 3 },
+        { mass: 14, at: [10, 43], mods: [0, 12, 40], sensors: 2 }],
+      ['went up, stands', { mass: 14, at: [10, 43], mods: [0, 12, 40], sensors: 2, ev: EV.MOVE, moveDir: 1 },
+        { mass: 14, at: [10, 43], mods: [0, 12, 40], sensors: 2 }],
+      ['born, parent ←', { mass: 8, flags: F.NEW, at: [10, 0], mods: [7, 0, 0], sensors: 2, ev: EV.BORN, parentDir: 3 }],
+      ['born, parent ↓', { mass: 8, flags: F.NEW, at: [10, 0], mods: [7, 0, 0], sensors: 2, ev: EV.BORN, parentDir: 2 }],
+      // spikes round the membrane: protection against predators (child 1, adult 3) and
+      // viruses (child 2, adult 26); a child module's ends at adulthood
+      ['young, child 1', { mass: 10, flags: 0, mods: [1, 0, 0] }],
+      ['young, child 2', { mass: 10, flags: 0, mods: [2, 0, 0] }],
+      ['adult 3', { mass: 12, mods: [0, 3, 0] }], ['adult 26', { mass: 12, mods: [0, 26, 0] }],
+      ['adult 3 + 26', { mass: 14, mods: [0, 3, 26], sensors: 2 }],
+      ['adult, child 1 only', { mass: 12, mods: [1, 12, 0] }],
+      ['grows up: child 1', { mass: 8, flags: 0, mods: [1, 12, 0] }, { mass: 9, mods: [1, 12, 0] }],
+      ['predator + 3, E 30', { food: 3, mass: 14, mods: [0, 3, 0], energy: 30 }],
+      ['adult 26, prot O', { mass: 12, mods: [0, 26, 0], prot: 7 }],
+      // tentacles: a collective module (child 15, 16; adult 37, 38, 39, 42, 63, 64, 70, 71)
+      ['young, child 15', { mass: 10, flags: 0, mods: [15, 0, 0] }],
+      ['adult 37', { mass: 12, mods: [0, 37, 0] }], ['adult 71', { mass: 14, mods: [0, 71, 0], sensors: 2 }],
+      ['adult 70 + 3', { mass: 14, mods: [0, 70, 3] }],
+      ['adult, child 16 only', { mass: 12, mods: [16, 12, 0] }],
+      ['grows up: 15 → 42', { mass: 8, flags: 0, mods: [15, 42, 0] }, { mass: 9, mods: [15, 42, 0] }],
+      ['adult 42, E 20', { mass: 12, mods: [0, 42, 0], energy: 20 }],
       // eyes: one per sensor that is not disabled, from mass 4
       ['1 sensor', { mass: 12, sensors: 1 }], ['2 sensors', { mass: 12, sensors: 2 }],
       ['3 sensors', { mass: 12, sensors: 3 }], ['4 sensors', { mass: 12, sensors: 4 }],
@@ -190,25 +225,27 @@
       ['predator + poison →', { food: 3, mass: 14, mods: [0, 19, 0], ev: EV.ATTACK, attackDir: 4, attackKind: 1 }, { food: 0, mass: 6, ev: EV.HIT }],
       ['eats while going ↓', { food: 3, mass: 12, ev: EV.ATTACK | EV.MOVE, moveDir: 2, attackDir: 4, attackKind: 1 }, { food: 0, mass: 5, ev: EV.HIT }],
       ['infects →', { food: 2, mass: 6, flags: F.MATURE | F.VIRUS, ev: EV.INFECT, infectDir: 4 }, { food: 0, mass: 8, ev: EV.INFECTED }],
+      ['eats →, stands', { food: 3, mass: 10, ev: EV.ATTACK, attackDir: 4, attackKind: 1 }, { food: 0, mass: 4, ev: EV.HIT },
+        { food: 3, mass: 10 }, { food: 0, mass: 4 }],
       ['selected', { food: 5, mass: 9 }, null],
     ];
 
     const labels = [];
     let i = 0;
-    for (const [label, f] of samples) {
+    for (const [label, f, f2] of samples) {
       const lx = 1 + (i % COLS) * 2;
       const ly = 1 + Math.floor(i / COLS) * 2;
-      cell(lx, ly, f);
+      cell(lx, ly, f, f2);
       labels.push([label, lx, ly]);
       i += 1;
     }
     i = Math.ceil(i / COLS) * COLS;
     let selected = null;
-    for (const [label, a, b] of pairs) {
+    for (const [label, a, b, a2, b2] of pairs) {
       const lx = 1 + (i % COLS) * 2;
       const ly = 1 + Math.floor(i / COLS) * 2;
-      cell(lx, ly, a);
-      if (b) cell(lx + 1, ly, b);
+      cell(lx, ly, a, a2);
+      if (b) cell(lx + 1, ly, b, b2);
       else selected = { x: lx, y: ly };
       labels.push([label, lx + (b ? 0.5 : 0), ly]);
       i += 1;
@@ -238,12 +275,14 @@
 
     const views = [new CellsView(big), new CellsView(small)];
     fetch('/api/info').then((r) => r.json()).then((info) => views.forEach((v) => v.setPalette(info.colors))).catch(() => {});
+    let odd = false;
     const play = () => {
       for (const v of views) {
         v.resize();
         v.setSelected(selected);
-        v.update(header, bytes);
+        v.update(header, odd ? bytes2 : bytes);
       }
+      odd = !odd;
     };
     const periodSelect = document.getElementById('period');
     let timer = 0;
