@@ -20,7 +20,8 @@ def set_default_params(envp):
     """World parameters set in TForm1.FormShow (used for the very first world). The world
     is harsher than Delphi's (user decisions, 2026-09-26 and 2026-09-29): Temp_Down 10
     (Delphi 20), Sun_Down 0 (6), seasons on (off) with SeasonTemp/SeasonSun 2 (1) and
-    SeasonIts 2000 (1000); a new virus loses 2 Health, BIOVirusVictimLifeDec (3)."""
+    SeasonIts 2000 (1000). A new virus loses 3 Health, BIOVirusVictimLifeDec, as in Delphi
+    (user decision, 2026-10-15; 2 from 2026-09-29)."""
     P = envp[0]
     P["Diff"] = 0.03
     P["StartCO"] = 30
@@ -62,7 +63,7 @@ def set_default_params(envp):
     P["StartRandomBio"] = True
     P["BIOVirusLifeDec"] = 2
     P["BIOVirusEnergyDec"] = 20
-    P["BIOVirusVictimLifeDec"] = 2
+    P["BIOVirusVictimLifeDec"] = 3
     P["BIOVirusVictimDeathChance"] = 20
     P["BIOTempPenalty"] = 1
     P["BioDna"][:] = 0

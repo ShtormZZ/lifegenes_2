@@ -4,6 +4,7 @@ import pytest
 from lifegenes import cellinfo as ci
 from lifegenes import render as R
 from lifegenes.environment import ReCalcDNAConsts, ReCalcEnv, set_default_params
+from lifegenes.life import EAT_SHARE
 from lifegenes.state import World
 
 from test_life import put
@@ -59,11 +60,15 @@ def test_food_text(w):
     eco = int(P(w)["BIOECO"])
     assert txt(w, B, 2) == f"2CO -> 1O + 1 Mass ( +{eco} Energy per 1 Light)"
     B = put(w, 5, 5, dna={2: 3, 3: 4})                     # x2: predator
-    assert txt(w, B, 2).startswith(f"Predator ( +{2 * int(P(w)['BIOEX'])} Energy per 1 Mass;")
+    assert txt(w, B, 2).startswith(f"Predator ( +{EAT_SHARE[4]}% of the victim's Energy;")
     assert ci.GetTxt(B, P(w), 2, title=True).startswith("Food: Predator")
     B = put(w, 5, 5, dna={2: 4, 3: 4})                     # x2: parasite bites 2 Mass
-    assert txt(w, B, 2) == (f"Parasite (takes 2 Mass from a neighbor that is not a parasite, "
-                            f"+{2 * int(P(w)['BIOEX'])} Energy)")
+    assert txt(w, B, 2) == ("Parasite (takes 2 Mass from a neighbor that is not a parasite, "
+                            f"+{EAT_SHARE[4]}% of the Energy in that Mass)")
+    B = put(w, 5, 5, dna={2: 4, 3: 0, 14: 9})              # x0.5: 1 Mass; 9: +30%
+    assert txt(w, B, 2) == ("Parasite (takes 1 Mass from a neighbor that is not a parasite, "
+                            f"+{EAT_SHARE[0]}% of the Energy in that Mass)")
+    assert txt(w, B, 14).endswith(f"+30% of the victim's Energy, {EAT_SHARE[0] + 30}% in all)")
 
 
 def test_texts_match_the_simulation(w):

@@ -598,6 +598,34 @@ def _give_energy(P, V, e):
     V.Energy = cap if en > cap else en
 
 
+# Eaters get a share of the victim's Energy, not Energy per Mass eaten: the % by their
+# metabolism gene (DNA 3: x0.5, x0.75, x1, x1.5, x2, x2.5); module 9 of a parasite or
+# small predator +30 %, up to 100 % (user decision, 2026-10-15; the shares 2026-10-16,
+# first 20..100, 40 % per x1)
+EAT_SHARE = np.array([40, 50, 60, 70, 85, 100], dtype=np.int64)
+EAT_SHARE_9 = 30
+
+
+@njit(**_JIT)
+def _eaten_energy(energy, d3, extra):
+    """Energy an eater with metabolism gene d3 gets from `energy` of its victim: its share,
+    plus `extra` %, up to all of it."""
+    share = EAT_SHARE[d3] + extra
+    if share > 100:
+        share = 100
+    if energy <= 0:
+        return np.int64(0)
+    return pas_div(np.int64(energy) * share, 100)
+
+
+@njit(**_JIT)
+def _bitten_energy(V, d):
+    """The Energy in d Mass of the cell V (its Energy per Mass): it goes with the Mass."""
+    if V.Energy <= 0 or V.Mass <= 0:
+        return np.int64(0)
+    return pas_div(np.int64(V.Energy) * d, V.Mass)
+
+
 @njit(**_JIT)
 def _lose_mass(P, V, d):
     """Another cell takes d Mass from the cell V: its Health and Energy limits shrink too."""
@@ -876,9 +904,11 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                         if zzz and DNA_IsPoison(V):
                             Bio.Life -= V.Mass * 2
                         if zzz:
+                            # a share of its Energy (user decision, 2026-10-15; was
+                            # BIOEX * Mbz per Mass, 11: ModEnergy per Mass)
+                            Enrgy += _eaten_energy(V.Energy, Bio.DNA[3], 0)
                             if adult11:
-                                Enrgy += P.BIOModEnergy * V.Mass
-                            Enrgy += pas_round(V.Mass * P.BIOEX * Mbz)
+                                Enrgy += P.BIOModEnergy * 2 * V.Mass
                             Bio.Mass += V.Mass
                             FLAGS_SetAttack(V, True)
                             BIO_EraseCell(V)
@@ -899,13 +929,16 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                     if zzz and DNA_IsPoison(V):
                         Bio.Life -= 3
                     if zzz:
+                        # the Energy in the bitten Mass goes with it, the parasite gets its
+                        # share (9: +30 %; 11: +2 ModEnergy per Mass) (user decision,
+                        # 2026-10-15; was BIOEX * Mbz a bite, 9: 4 and 11: 2 ModEnergy * Mbz)
+                        bitten = _bitten_energy(V, bite)
+                        V.Energy = V.Energy - bitten
                         _lose_mass(P, V, bite)
                         Bio.Mass = Bio.Mass + bite
-                        if adult9:
-                            Enrgy += pas_round(P.BIOModEnergy * Mbz * 4)
+                        Enrgy += _eaten_energy(bitten, Bio.DNA[3], EAT_SHARE_9 if adult9 else 0)
                         if adult11:
-                            Enrgy += pas_round(P.BIOModEnergy * Mbz * 2)
-                        Enrgy += pas_round(P.BIOEX * Mbz)
+                            Enrgy += P.BIOModEnergy * 2 * bite
                         FLAGS_SetAttack(V, True)
                         NoFood = False
                         Bio.Actions = pos + 10
@@ -948,11 +981,11 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                     if zzz and DNA_IsPoison(V):
                         Bio.Life -= V.Mass * 2
                     if zzz:
-                        if adult9:
-                            Enrgy += P.BIOModEnergy * V.Mass * 4
+                        # as the predator; 9: +30 % (user decision, 2026-10-15; was 4
+                        # ModEnergy per Mass)
+                        Enrgy += _eaten_energy(V.Energy, Bio.DNA[3], EAT_SHARE_9 if adult9 else 0)
                         if adult11:
-                            Enrgy += P.BIOModEnergy * V.Mass
-                        Enrgy += pas_round(V.Mass * P.BIOEX * Mbz)
+                            Enrgy += P.BIOModEnergy * 2 * V.Mass
                         Bio.Mass += V.Mass
                         FLAGS_SetAttack(V, True)
                         BIO_EraseCell(V)
@@ -1345,11 +1378,15 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                             ypos = GetY(y, pos)
                             xpos = GetX(x, pos)
                             V = BioMass[xpos, ypos]
-                            if ((not FLAGS_GetIsNew(V)) and not DNA_IsKin(V, Bio.DNA[1]) and V.Life < 4
-                                    and not DNA_IsAntiPredator(V)):
+                            # a weak one: Health under half its Mass (user decision,
+                            # 2026-10-15; was Health under 4, whatever the Mass)
+                            if ((not FLAGS_GetIsNew(V)) and not DNA_IsKin(V, Bio.DNA[1])
+                                    and BIO_LifeIsLow(V) and not DNA_IsAntiPredator(V)):
                                 if DNA_IsPoison(V):  # (user decision, 2026-09-30)
                                     Bio.Life -= V.Mass * 2
-                                Enrgy += pas_div(V.Mass * P.BIOEX, 3) * 2
+                                # a share of its Energy (user decision, 2026-10-15;
+                                # was BIOEX * 2/3 per Mass)
+                                Enrgy += _eaten_energy(V.Energy, Bio.DNA[3], 0)
                                 Bio.Mass += V.Mass
                                 FLAGS_SetAttack(V, True)
                                 BIO_EraseCell(V)
@@ -1361,11 +1398,14 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                             ypos = GetY(y, pos)
                             xpos = GetX(x, pos)
                             V = BioMass[xpos, ypos]
-                            if ((not FLAGS_GetIsNew(V)) and not DNA_IsKin(V, Bio.DNA[1]) and V.Life < 4
-                                    and not DNA_IsAntiPredator(V)):
+                            # a weak one: Health under half its Mass (user decision,
+                            # 2026-10-15; was Health under 4, whatever the Mass)
+                            if ((not FLAGS_GetIsNew(V)) and not DNA_IsKin(V, Bio.DNA[1])
+                                    and BIO_LifeIsLow(V) and not DNA_IsAntiPredator(V)):
                                 if DNA_IsPoison(V):  # (user decision, 2026-09-30)
                                     Bio.Life -= V.Mass * 2
-                                Enrgy += pas_div(V.Mass * P.BIOEX, 2)
+                                # (user decision, 2026-10-15; was BIOEX / 2 per Mass)
+                                Enrgy += _eaten_energy(V.Energy, Bio.DNA[3], 0)
                                 FLAGS_SetAttack(V, True)
                                 BIO_EraseCellMassToEnv(EnvO, EnvCO, EnvBI, V.Mass, xpos, ypos)
                                 BIO_EraseCell(V)
@@ -1382,9 +1422,12 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                             if zzz and DNA_IsPoison(V):
                                 Bio.Life -= 3
                             if zzz:
+                                # as the parasite (user decision, 2026-10-15; was BIOEX * 2/3)
+                                bitten = _bitten_energy(V, 1)
+                                V.Energy = V.Energy - bitten
                                 _lose_mass(P, V, 1)
                                 Bio.Mass = Bio.Mass + 1
-                                Enrgy += pas_div(P.BIOEX, 3) * 2
+                                Enrgy += _eaten_energy(bitten, Bio.DNA[3], 0)
                                 FLAGS_SetAttack(V, True)
                                 Bio.Actions = 10 + pos
                                 V.Actions = 54
@@ -1638,7 +1681,7 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                             if zzz:
                                 V.EvoTree += 1
                             V.DNA[1] = BIO_SetCommonDNA(V)  # the family mark from the new genes
-                            # the infection costs the new virus BIOVirusVictimLifeDec Health (2
+                            # the infection costs the new virus BIOVirusVictimLifeDec Health (3
                             # by default); if that is all it had, it dies now (_wound)
                             _wound(EnvO, EnvCO, EnvBI, V, xpos, ypos, P.BIOVirusVictimLifeDec)
 

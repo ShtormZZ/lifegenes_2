@@ -104,6 +104,17 @@ def test_graph_history_scrolls():
     assert js["capacity"] == cap == 400              # 20 000 iterations (user decision, 2026-10-05)
 
 
+def test_stats_without_graphs_have_the_pages_only():
+    # for a page whose Graphs list is folded (user decision, 2026-10-16)
+    sim = Simulation(seed=43)
+    sim.iterate(100)
+    full, short = sim.stats.to_json(), sim.stats.to_json(graphs=False)
+    assert "graphs" not in short and "append" not in short
+    assert short == {k: v for k, v in full.items() if k != "graphs"}
+    v = full["periods"][0]["version"]
+    assert "append" not in sim.stats.to_json(since=v, graphs=False)
+
+
 def test_mass_graph_shares():
     sim = Simulation(seed=43)
     sim.iterate(50)

@@ -49,8 +49,9 @@ assert (EnvX, EnvY) == (SCALE * PicW, SCALE * PicH)
 ZOOM = 11                                   # zoomed cell size in pixels
 MAX_FRAMES = 10                             # super slow motion
 # Delphi also had Messages, Memory and Wars (5..7), removed to save drawing time (user
-# decision, 2026-10-05): the zoom window shows messages and attacks of each cell.
-WORLD_MODES = ("Environment view", "Biology view (food type+mass)", "Biology view (simple)",
+# decision, 2026-10-05): the zoom window shows messages and attacks of each cell. Genome
+# (2) replaced Delphi's Biology view (simple), age and energy (user decision, 2026-10-16).
+WORLD_MODES = ("Environment view", "Biology view (food type+mass)", "Biology view (genome)",
                "Biology view (adult module 1)", "Biology view (adult module 2)", "Reproduction",
                "Evolution tree", "Sensor usage")
 ZOOM_MODES = ("Fast motion", "Slow motion", "Super slow motion")
@@ -557,7 +558,11 @@ def Vis_DrawCell_Mov(B, ConstDNAAge, rng, cell):
 SNAP_DTYPE = np.dtype([
     ("free", np.bool_),
     ("Food", np.uint8),          # DNA[2]
+    ("Metab", np.uint8),         # DNA[3]
     ("Birth", np.uint8),         # DNA[4]
+    ("All1", np.uint8),          # DNA[8]
+    ("All2", np.uint8),          # DNA[9]
+    ("Child", np.uint8),         # DNA[13]
     ("Mod1", np.uint8),          # DNA[14]
     ("Mod2", np.uint8),          # DNA[15]
     ("Sens1", np.uint8),         # DNA[21..24]
@@ -567,9 +572,7 @@ SNAP_DTYPE = np.dtype([
     ("EnvBI", np.float32),       # the chemicals, for the Environment view (R, G, B)
     ("EnvCO", np.float32),
     ("EnvO", np.float32),
-    ("LifeCount", np.int16),
     ("Mass", np.int16),
-    ("Energy", np.int16),
     ("EvoTree", np.uint16),
 ])
 
@@ -587,16 +590,18 @@ def ExtractSnapshot(snap, BioMass, EnvO, EnvCO, EnvBI):
             S.EnvO = EnvO[i, j]
             if not B.free:
                 S.Food = B.DNA[2]
+                S.Metab = B.DNA[3]
                 S.Birth = B.DNA[4]
+                S.All1 = B.DNA[8]
+                S.All2 = B.DNA[9]
+                S.Child = B.DNA[13]
                 S.Mod1 = B.DNA[14]
                 S.Mod2 = B.DNA[15]
                 S.Sens1 = B.DNA[21]
                 S.Sens2 = B.DNA[22]
                 S.Sens3 = B.DNA[23]
                 S.Sens4 = B.DNA[24]
-                S.LifeCount = B.LifeCount
                 S.Mass = B.Mass
-                S.Energy = B.Energy
                 S.EvoTree = B.EvoTree
 
 
@@ -714,6 +719,63 @@ def _lift(R, G, Bl):
     return R * CELL_MIN_BRIGHT // m, G * CELL_MIN_BRIGHT // m, Bl * CELL_MIN_BRIGHT // m
 
 
+# The genome view: a colour for each combination of the genes that make a kind of cell
+# (food, metabolism, reproduction, alltime, child and adult modules: DNA 2..4, 8, 9,
+# 13..15; not the minimum temperature, chemical protection and favourite direction, 5..7),
+# from their hash. A module counts the same in either gene of its pair (8/9, 14/15), so
+# the pair is hashed in order. Hue 0..359, saturation GENOME_SAT_MIN..100 % and value GENOME_VAL_MIN..100 %
+# from the hash: no colour is dark (the brightest channel is at least 75 % of 255) or
+# grey (user decision, 2026-10-16).
+GENOME_SAT_MIN = 55
+GENOME_VAL_MIN = 75
+
+
+@njit(inline="always", **_JIT)
+def _fnv(h, v):
+    """One byte more of a 32-bit FNV-1a hash."""
+    return ((h ^ np.int64(v)) * 16777619) & 0xFFFFFFFF
+
+
+@njit(inline="always", **_JIT)
+def _genome_hash(B):
+    """32-bit hash of the genes of the genome view in snapshot record B."""
+    h = np.int64(2166136261)
+    for v in (B.Food, B.Metab, B.Birth, min(B.All1, B.All2), max(B.All1, B.All2), B.Child,
+              min(B.Mod1, B.Mod2), max(B.Mod1, B.Mod2)):
+        h = _fnv(h, v)
+    # MurmurHash3's finaliser: FNV leaves the low bits (the hue) poorly mixed
+    h ^= h >> 16
+    h = (h * 0x85EBCA6B) & 0xFFFFFFFF
+    h ^= h >> 13
+    h = (h * 0xC2B2AE35) & 0xFFFFFFFF
+    h ^= h >> 16
+    return h
+
+
+@njit(inline="always", **_JIT)
+def _genome_col(h):
+    """The genome view colour (R, G, B) of hash h: HSV to RGB, in integers."""
+    hue = h % 360
+    sat = GENOME_SAT_MIN + ((h >> 9) & 0xFF) * (100 - GENOME_SAT_MIN) // 255
+    val = (GENOME_VAL_MIN + ((h >> 17) & 0xFF) * (100 - GENOME_VAL_MIN) // 255) * 255 // 100
+    lo = val * (100 - sat) // 100                       # the weakest channel
+    part = hue % 60
+    up = lo + (val - lo) * part // 60                   # rising toward the next primary
+    down = val - (val - lo) * part // 60                # falling from this one
+    sector = hue // 60
+    if sector == 0:
+        return val, up, lo
+    if sector == 1:
+        return down, val, lo
+    if sector == 2:
+        return lo, val, up
+    if sector == 3:
+        return lo, down, val
+    if sector == 4:
+        return up, lo, val
+    return val, lo, down
+
+
 # Inlined: a call that passes arrays costs a reference-count round trip per pixel.
 @njit(inline="always", **_JIT)
 def _small_px(pic, snap, i, j, subtype, EvolutionMax, norm, er, eg, eb, bgr, bgg, bgb):
@@ -756,14 +818,8 @@ def _small_px(pic, snap, i, j, subtype, EvolutionMax, norm, er, eg, eb, bgr, bgg
             R = pas_div(tt * R, 100)
             G = pas_div(tt * G, 100)
             Bl = pas_div(tt * Bl, 100)
-        elif subtype == 2:  # simple: age and energy
-            # Delphi: min(10 + LifeCount * 2, 100); from 40 % over the background
-            # (2026-10-06), still 100 % at the age of 45
-            tt = min(40 + pas_div(np.int64(B.LifeCount) * 4, 3), 100)
-            G = pas_div(tt * 220, 100)
-            Bl = pas_div(tt * 220, 100)
-            tt = min(tt + pas_div(np.int64(B.Energy), 10), 100)
-            R = pas_div(tt * 220, 100)
+        elif subtype == 2:  # genome
+            R, G, Bl = _genome_col(_genome_hash(B))
         elif subtype == 3:
             R = np.int64(MODCOLOR_R[B.Mod1])
             G = np.int64(MODCOLOR_G[B.Mod1])

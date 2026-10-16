@@ -76,7 +76,7 @@ def value_label(n, v, P):
     """Description of value v of gene n, as the cell info shows it, without the parts that
     depend on the cell's other genes."""
     if n in (14, 15):
-        return _adult_module_text(v, P, 1.0)
+        return _adult_module_text(v, P, 1.0, 2)   # metabolism x1 (gene 3 = 2)
     if n in (8, 9):
         return _alltime_module_text(v, P)
     if 21 <= n <= 24:

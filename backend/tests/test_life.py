@@ -497,11 +497,97 @@ def test_predator_attacks_with_chance_1_of_2(w):
     assert 80 <= _predator_meals(w, 3, 3, hunts_always=False) <= 120  # was 1 of 3
 
 
+# --- eaters get a share of the victim's Energy (user decision, 2026-10-15) -----------
+
+@pytest.mark.parametrize("energy, d3, extra, got", [   # d3: metabolism x0.5 .. x2.5
+    (200, 0, 0, 80), (200, 1, 0, 100), (200, 2, 0, 120), (200, 3, 0, 140), (200, 4, 0, 170),
+    (200, 5, 0, 200), (200, 0, 30, 140), (200, 4, 30, 200), (0, 4, 0, 0), (-5, 4, 0, 0)])
+def test_eaten_energy_is_a_share_by_metabolism(energy, d3, extra, got):
+    assert life._eaten_energy(energy, d3, extra) == got
+
+
+def _two_meals(w, eater, victim, x_victim=1, **fields):
+    """Two copies of `eater` at x 100 and 200, each next to a `victim`: fields hold the
+    victims' differences as (first, second) pairs. Returns both eaters and both victims."""
+    w.envp[0]["BIOBirthEnergy"] = 5000                   # fed, they would give birth
+    for k, x in enumerate((100, 200)):
+        put(w, x, MID, **eater)
+        put(w, x + x_victim, MID, **{**victim, **{f: v[k] for f, v in fields.items()}})
+    run_iteration(w)
+    return [cell(w, x, MID) for x in (100, 200)], [cell(w, x + x_victim, MID) for x in (100, 200)]
+
+
+@pytest.mark.parametrize("metabolism", [0, 2, 4, 5])
+def test_predator_gets_a_share_of_the_prey_energy(w, metabolism):
+    share = int(life.EAT_SHARE[metabolism])
+    (a, b), (va, vb) = _two_meals(
+        w, dict(dna={2: 3, 3: metabolism, 14: 9}, mature=True, Mass=4, Life=4, Energy=50),
+        dict(dna={2: 0}, mature=True, Mass=3, Life=3), Energy=(300, 100))
+    assert va["free"] and vb["free"]
+    assert a["Energy"] - b["Energy"] == 200 * share // 100
+
+
+def test_predator_11_gets_2_mod_energy_per_mass(w):
+    me = int(w.envp[0]["BIOModEnergy"])
+    (a, b), _ = _two_meals(
+        w, dict(dna={2: 3, 14: 9, 15: 11}, mature=True, Mass=4, Life=4, Energy=50),
+        dict(dna={2: 0}, mature=True, Energy=0), Mass=(6, 3), Life=(3, 3))
+    assert a["Energy"] - b["Energy"] == me * 2 * 3
+
+
+def test_small_predator_9_gets_30_percent_more(w):
+    (a, b), (va, vb) = _two_meals(
+        w, dict(dna={2: 6, 3: 0, 14: 9}, mature=True, Mass=8, Life=8, Energy=50),
+        dict(dna={2: 0}, Mass=3, Life=2), Energy=(300, 100))    # not at full Health: eaten
+    assert va["free"] and vb["free"]
+    assert a["Energy"] - b["Energy"] == 200 * (life.EAT_SHARE[0] + 30) // 100   # x0.5, +30 %
+
+
+def test_parasite_takes_the_energy_of_the_bitten_mass(w):
+    # x2 bites 2 of 4 Mass: half the Energy goes, the parasite gets its share. The victims
+    # (at x - 1) have had their turn
+    w.envp[0]["BIOBirthEnergy"] = 5000
+    for x, energy in ((100, 300), (200, 100), (300, 300)):
+        w.EnvO[x - 1, MID] = 0
+        put(w, x - 1, MID, dna={1: 8, 2: 1}, mature=True, Mass=4, Life=4, Energy=energy)
+    for x in (100, 200):                                 # none at 300: that victim is alone
+        put(w, x, MID, dna={1: 7, 2: 4, 3: 4}, mature=True, Mass=10, Life=10, Energy=50)
+    run_iteration(w)
+    alone = int(cell(w, 299, MID)["Energy"])                # as the first one had when bitten
+    second = 100 - (300 - alone)                            # its turn cost the same
+    assert alone - cell(w, 99, MID)["Energy"] == alone // 2
+    share = int(life.EAT_SHARE[4])
+    assert (cell(w, 100, MID)["Energy"] - cell(w, 200, MID)["Energy"]
+            == alone // 2 * share // 100 - second // 2 * share // 100)
+
+
+def test_scavenger_gets_a_share_of_the_energy(w):
+    for x in (100, 200):
+        w.EnvO[x, MID] = 0
+    (a, b), (va, vb) = _two_meals(
+        w, dict(dna={1: 7, 2: 1, 14: 55}, mature=True, Mass=5, Life=5, Energy=50),
+        dict(dna={1: 8, 2: 0}, mature=True, Mass=6, Life=2), Energy=(300, 100))
+    assert va["free"] and vb["free"]
+    assert a["Energy"] - b["Energy"] == 200 * life.EAT_SHARE[2] // 100       # x1
+
+
+@pytest.mark.parametrize("mass, life, eaten", [(20, 9, True), (20, 10, False), (6, 2, True),
+                                               (6, 3, False), (3, 1, False)])
+def test_scavengers_eat_a_cell_with_health_under_half_its_mass(w, mass, life, eaten):
+    # not Health under 4, whatever the Mass (user decision, 2026-10-15)
+    for x, module in ((100, 55), (200, 56)):
+        w.EnvO[x, MID] = 0
+        put(w, x, MID, dna={1: 7, 2: 1, 14: module}, mature=True, Mass=5, Life=5, Energy=50)
+        put(w, x + 1, MID, dna={1: 8, 2: 1}, mature=True, Mass=mass, Life=life, Energy=100)
+    run_iteration(w)
+    assert cell(w, 101, MID)["free"] == eaten and cell(w, 201, MID)["free"] == eaten
+
+
 def test_virus_infects_neighbour(w):
     w.envp[0]["BIOVirusVictimDeathChance"] = 0
     w.envp[0]["BioMut"] = 0
     put(w, 100, MID, dna={2: 0, 4: 10, 7: 4}, Mass=5, Life=5, Energy=100)
-    put(w, 101, MID, dna={2: 1, 4: 0}, Mass=3, Life=3)
+    put(w, 101, MID, dna={2: 1, 4: 0}, Mass=4, Life=4)   # survives the 3 Health it costs
     run_iteration(w)
     victim = cell(w, 101, MID)
     assert victim["DNA"][4] == 10          # genome rewritten ...
@@ -647,7 +733,7 @@ def test_killer_35_spares_kin_and_pays_shock_by_victim_mass(w):
     assert cell(w, 200, MID)["Life"] - cell(w, 100, MID)["Life"] == 2 + 10 // 2
 
 
-def _poison_toll(w, attacker):
+def _poison_toll(w, attacker, life=3):
     """Health the attacker (a mature cell with DNA `attacker`) loses to the poison of adult
     module 68: the same fight (same seed) against a stranger without and with 68. Seeds are
     tried until the victim is attacked; None if it never is."""
@@ -660,7 +746,7 @@ def _poison_toll(w, attacker):
             seed_rng(seed)
             put(w, 100, MID, dna={2: 1, **attacker}, mature=True, Mass=30, Life=24, Energy=200)
             put(w, 101, MID, dna={1: 7, 2: 1, 15: 68 if poison else 0}, mature=True,
-                Mass=3, Life=3, Energy=100)
+                Mass=3, Life=life, Energy=100)
             run_iteration(w)
             victim = cell(w, 101, MID)
             lives.append(int(cell(w, 100, MID)["Life"]))
@@ -685,7 +771,8 @@ def test_poison_68_hurts_every_attacker_but_viruses(w, attacker, toll):
     # Delphi poisoned only predators and parasites by food type (user decision, 2026-09-30)
     w.envp[0]["BIOEO"] = 80                          # the killer is fed with more than 20 Energy
     w.envp[0]["BIOVirusVictimDeathChance"] = 0
-    assert _poison_toll(w, attacker) == toll
+    weak = attacker.get(14) in (55, 56)              # scavengers eat Health under half the Mass
+    assert _poison_toll(w, attacker, 0 if weak else 3) == toll
 
 
 def test_food_attack_keeps_its_actions_after_a_module_attack(w):
@@ -694,7 +781,7 @@ def test_food_attack_keeps_its_actions_after_a_module_attack(w):
         seed_rng(seed)
         # a predator that always hunts (9), and kills (35); DNA 7 = 2: prefers down
         put(w, 100, MID, dna={1: 7, 2: 3, 7: 2, 14: 9, 15: 35}, mature=True, Mass=10, Life=10, Energy=100)
-        put(w, 100, MID + 1, dna={1: 8, 2: 0}, Mass=6, Life=6, Energy=50)   # eaten
+        put(w, 100, MID + 1, dna={1: 8, 2: 0}, Mass=6, Life=6, Energy=200)  # eaten: 35 needs its Energy
         put(w, 100, MID - 1, dna={1: 9, 2: 3}, Mass=4, Life=4, Energy=50)   # killed
         run_iteration(w)
         if cell(w, 100, MID - 1)["free"]:
@@ -844,7 +931,7 @@ def test_every_kill_leaves_the_attack_flag(w, attacker):
     w.envp[0]["BIOVirusVictimDeathChance"] = 100
     A = put(w, 100, MID, dna={2: 1, 7: 4, **attacker}, mature=True, Mass=10, Life=10, Energy=100)
     h.FLAGS_SetMemory(A, True)                           # hell (58) kills when it remembers
-    put(w, 101, MID, dna={1: 7, 2: 1}, Mass=3, Life=2, Energy=50)
+    put(w, 101, MID, dna={1: 7, 2: 1}, Mass=6, Life=2, Energy=50)   # weak: Health under half
     run_iteration(w)
     V = cell(w, 101, MID)
     assert V["free"] and h.FLAGS_GetAttack(V) and V["Actions"] == 55

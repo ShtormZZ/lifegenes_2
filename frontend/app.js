@@ -298,13 +298,28 @@ function helloState() {
 }
 
 // The world picture and Global Info are hidden in full screen, and the server sends them
-// only while they are shown (hub.py, `show`): ~200 KB/s otherwise (2026-10-07).
+// only while they are shown (hub.py, `show`): ~200 KB/s otherwise (2026-10-07). The graphs
+// fold into the Graphs list, folded unless opened in this browser before: then the stats
+// come without graph points and no history is fetched (user decision, 2026-10-16).
 let liveOpen = false;
-const showState = () => ({ world: !zoomFull, stats: !zoomFull });
+const GRAPHS_KEY = 'graphsOpen';
+const graphsBox = $('graphs-box');
+graphsBox.open = storageGet(GRAPHS_KEY) === '1';
+const graphsShown = () => graphsBox.open && !zoomFull;
+const showState = () => ({ world: !zoomFull, stats: !zoomFull, graphs: graphsShown() });
 
 function sendShow() {
   if (liveOpen) live.send({ type: 'show', ...showState() });
 }
+
+graphsBox.addEventListener('toggle', () => {
+  storageSet(GRAPHS_KEY, graphsBox.open ? '1' : '0');
+  sendShow(); // unfolded: the server sends the whole first history at once
+  if (graphsBox.open) {
+    graphCards.forEach(renderGraph);
+    fetchHistory(graphPeriod);
+  }
+});
 
 // --- Global Info: statistics pages and all graphs ---------------------------------
 
@@ -386,14 +401,14 @@ const graphCards = GRAPHS.map((graph, index) => {
 // History k as drawGraph takes it ({graphs, every, capacity, its}), null if not loaded.
 function graphHistory(k) {
   if (!stats?.periods) return null;
-  if (k === 0) return { ...stats.periods[0], graphs: stats.graphs };
+  if (k === 0) return stats.graphs ? { ...stats.periods[0], graphs: stats.graphs } : null;
   return histories[k]?.version === stats.periods[k].version ? histories[k] : null;
 }
 
 // Loads history k when a graph shows it and the stats say it has new points.
 async function fetchHistory(k) {
   const head = stats?.periods?.[k];
-  if (!k || !head || fetchingHistory.has(k) || histories[k]?.version === head.version) return;
+  if (!k || !graphsShown() || !head || fetchingHistory.has(k) || histories[k]?.version === head.version) return;
   fetchingHistory.add(k);
   try {
     histories[k] = await api.statsHistory(k);
@@ -503,7 +518,8 @@ function formatChange(change) {
 // (`append`, after its version `since`); null if they do not continue what we have.
 function mergeStats(next) {
   if (!next.append) return next;
-  if (stats?.periods?.[0]?.version !== next.since) return null;
+  // the points continue the graphs we have (none while folded: then all of them again)
+  if (!stats?.graphs || stats.periods?.[0]?.version !== next.since) return null;
   const graphs = {};
   for (const [name, points] of Object.entries(next.append)) {
     const all = (stats.graphs[name] ?? []).concat(points);
@@ -532,6 +548,7 @@ function renderStats(next) {
   }));
   $('stats-empty').hidden = stats.pages.length > 0;
   $('stats-meta').textContent = stats.pages.length ? `At iteration ${fmt.format(stats.its)}` : '';
+  if (!graphsShown()) return;
   graphCards.forEach(renderGraph);
   fetchHistory(graphPeriod);
 }

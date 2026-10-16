@@ -33,7 +33,7 @@ def test_defaults_read_back():
     assert v["BIOTempPenalty"] == 1 and v["DNAFoodTypeOn_3"] is True
     # a harsher world than Delphi's FormShow (user decisions, 2026-09-26 and 2026-09-29)
     assert (v["Temp_Down"], v["Sun_Down"]) == (10, 0)
-    assert v["BIOVirusVictimLifeDec"] == 2
+    assert v["BIOVirusVictimLifeDec"] == 3                # 2 from 2026-09-29 to 2026-10-15
     assert v["isSeason"] is True and (v["SeasonTemp"], v["SeasonSun"], v["SeasonIts"]) == (2, 2, 2000)
 
 

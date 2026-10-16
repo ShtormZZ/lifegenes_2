@@ -8,7 +8,8 @@ Server -> page:
 - text {"type": "status", ...}: the shared status, serialized once per tick for all;
 - text {"type": "stats", "stats": {...}}: Global Info, when it changes, while the page
   shows it. The first one carries the whole first graph history (`graphs`); later ones
-  only its new points (`append`, after history version `since`, see stats.to_json);
+  only its new points (`append`, after history version `since`, see stats.to_json).
+  While the page's graphs are folded, the pages only, with neither;
 - text {"type": "me", "view", "inspect", "message", "cell"}: this client's own state
   (`view` is render.View.state(): the world view mode and the zoom window);
 - text {"type": "error", "message"}: a request of this client failed;
@@ -27,8 +28,9 @@ Messages are compressed when the browser agrees (permessage-deflate, on by defau
 uvicorn): the zoom's cell records shrink several times, the pictures (WebP) hardly.
 
 Page -> server (JSON): hello {restore, show}, ack {kind} (picture drawn), interval {ms},
-visible {on}, show {world, stats} (each optional: what the page shows now; both until it
-says otherwise; full screen zoom hides both), stats_full (the page could not add the new
+visible {on}, show {world, stats, graphs} (each optional: what the page shows now; all
+until it says otherwise; full screen zoom hides the world and the stats, the folded Graphs
+list the graphs (user decision, 2026-10-16)), stats_full (the page could not add the new
 points: send it everything again), view {view_type, subtype}, click {x, y, button} (on the
 world picture), zoom {open, mode, x0, y0, vis, cols, rows, scale} (each optional),
 zoom_click {x, y}, inspect {on}, deselect, ping {id} (the admin's Performance card:
@@ -102,6 +104,7 @@ class Session:
         self.visible = True
         self.show_world = True        # the page shows the world picture
         self.show_stats = True        # ... and Global Info
+        self.show_graphs = True       # ... with its graphs
         self.interval = DEFAULT_INTERVAL_S
         self.streams = {k: Stream(k) for k in KINDS}
         self.out = {}                 # "status" / "me" -> text waiting to be sent
@@ -135,6 +138,16 @@ class Session:
 
     def wants_stats(self):
         return self.visible and self.show_stats
+
+    def stats_key(self):
+        """(first history version the page has, graphs): which stats.to_json it gets."""
+        return (self.stats_history, True) if self.show_graphs else (None, False)
+
+    def _stats_again(self):
+        """Make the page's stats again with the next tick (what it shows has changed)."""
+        self.stats_out = None
+        self.stats_version = None
+        self.wake.set()
 
     def queue_stats(self, version, text, history):
         self.stats_out = (text, history)
@@ -263,6 +276,9 @@ class Session:
                 self.show_world = world
             if msg.get("stats") is not None:
                 self.show_stats = bool(msg["stats"])
+            if msg.get("graphs") is not None and bool(msg["graphs"]) != self.show_graphs:
+                self.show_graphs = bool(msg["graphs"])
+                self._stats_again()               # unfolded: the graphs at once
             await self._update_watching()
         elif kind == "ping":
             self.pongs.append(int(msg["id"]))
@@ -314,6 +330,7 @@ class Session:
         show = msg.get("show") or {}      # a page that starts in full screen: no world picture
         self.show_world = bool(show.get("world", True))
         self.show_stats = bool(show.get("stats", True))
+        self.show_graphs = bool(show.get("graphs", True))
         await asyncio.to_thread(self.engine.restore, self.cid, msg.get("restore") or {})
 
     async def run(self):
@@ -426,7 +443,7 @@ class Hub:
                 need[s] = key
         cids = [s.cid for s in need if s.client.view.cell_on]
         sessions = list(self.sessions)
-        wants = {(s.stats_version, s.stats_history) for s in sessions if s.wants_stats()}
+        wants = {(s.stats_version, *s.stats_key()) for s in sessions if s.wants_stats()}
         st, cells, stats = await asyncio.to_thread(e.tick, cids, wants)
         st["frontend_version"] = self._frontend_version()
         text = json.dumps({"type": "status", **st})
@@ -435,12 +452,14 @@ class Hub:
             for s in sessions:
                 s.out["status"] = text
         # one text for all the pages that have the same history (most of them)
-        texts = {since: json.dumps({"type": "stats", "stats": js}) for since, js in stats.items()}
+        texts = {key: json.dumps({"type": "stats", "stats": js}) for key, js in stats.items()}
         for s in sessions:
-            if (s.wants_stats() and s.stats_version != st.get("stats_version")
-                    and s.stats_history in stats):
-                js = stats[s.stats_history]
-                s.queue_stats(js["version"], texts[s.stats_history], js["periods"][0]["version"])
+            key = s.stats_key()
+            if s.wants_stats() and s.stats_version != st.get("stats_version") and key in stats:
+                js = stats[key]
+                # without the graphs the page keeps no history: unfolded, it gets it all
+                history = js["periods"][0]["version"] if key[1] else None
+                s.queue_stats(js["version"], texts[key], history)
         for s, key in need.items():
             if s in self.sessions:
                 s.set_cell(cells.get(s.cid), key)

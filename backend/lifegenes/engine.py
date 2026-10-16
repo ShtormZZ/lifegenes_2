@@ -328,10 +328,10 @@ class Engine:
     def tick(self, cids, stats_wants=()):
         """What the WebSocket hub pushes, taken under one lock: the shared status,
         {cid: selected cell}, and the stats for the pages that show them. `stats_wants`
-        holds a (stats version, first history version) pair for each such page: the
-        version it has, and the history it has (None: none). Returns (status, cells,
-        {history version: stats.to_json(history version)}) with the stats for every page
-        whose version is not current."""
+        holds a (stats version, first history version, graphs) triple for each such page:
+        the version it has, the history it has (None: none) and whether it shows the
+        graphs. Returns (status, cells, {(history version, graphs): stats.to_json(history
+        version, graphs)}) with the stats for every page whose version is not current."""
         st = self._base_status()
         if not self.ready:
             return st, {}, {}
@@ -339,9 +339,9 @@ class Engine:
             self._fill_world(st)
             cells = {cid: self._cell(self.client(cid)) for cid in cids}
             stats = {}
-            for known, since in stats_wants:
-                if known != self.sim.stats.version and since not in stats:
-                    stats[since] = self.sim.stats.to_json(since)
+            for known, since, graphs in stats_wants:
+                if known != self.sim.stats.version and (since, graphs) not in stats:
+                    stats[since, graphs] = self.sim.stats.to_json(since, graphs)
         return st, cells, stats
 
     def frame(self, cid=None, fmt="webp", kind="world", mode=None):

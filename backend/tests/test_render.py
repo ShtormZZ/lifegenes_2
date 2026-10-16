@@ -244,13 +244,16 @@ def test_all_modes_at_once_match_one_by_one():
 
 
 def test_snapshot_keeps_what_the_world_view_reads(w):
-    put(w, 5, 6, dna={2: 3, 4: 10, 14: 7, 15: 8, 21: 1, 22: 2, 23: 3, 24: 4},
-        Mass=9, Energy=11, LifeCount=12, EvoTree=13)
+    put(w, 5, 6, dna={2: 3, 3: 4, 4: 10, 8: 14, 9: 15, 13: 16, 14: 7, 15: 8,
+                      21: 1, 22: 2, 23: 3, 24: 4},
+        Mass=9, EvoTree=13)
     S = snapshot(w)[5, 6]
     assert not S["free"]
     assert (S["Food"], S["Birth"], S["Mod1"], S["Mod2"]) == (3, 10, 7, 8)
+    assert S["Metab"] == 4
+    assert (S["All1"], S["All2"], S["Child"]) == (14, 15, 16)
     assert (S["Sens1"], S["Sens2"], S["Sens3"], S["Sens4"]) == (1, 2, 3, 4)
-    assert (S["Mass"], S["Energy"], S["LifeCount"], S["EvoTree"]) == (9, 11, 12, 13)
+    assert (S["Mass"], S["EvoTree"]) == (9, 13)
     assert (S["EnvBI"], S["EnvCO"], S["EnvO"]) == (10, 10, 10)
 
 
@@ -273,10 +276,49 @@ def test_sensor_view_does_not_wrap(w):
     assert px(world_view(w, 7), 5, 5) == (tt // 2, tt // 2, tt)
 
 
+# --- genome view (user decision, 2026-10-16) ------------------------------------------
+
+GENOME = {2: 1, 3: 2, 4: 3, 5: 20, 6: 4, 7: 5, 8: 6, 9: 7, 13: 8, 14: 9, 15: 10}
+
+
+def test_genome_view_colours_the_same_genome_alike(w):
+    put(w, 5, 5, dna=GENOME, Mass=3, Energy=50, LifeCount=1)
+    put(w, 9, 9, dna=GENOME, Mass=20, Energy=900, LifeCount=99)    # not by mass, energy, age
+    put(w, 12, 12, dna={**GENOME, 8: 7, 9: 6, 14: 10, 15: 9})       # pairs the other way round
+    put(w, 15, 15, dna={**GENOME, 1: 77, 5: 3, 6: 9, 7: 20, 10: 3, 21: 5})  # genes it does not read
+    p = world_view(w, 2)
+    assert px(p, 5, 5) == px(p, 9, 9) == px(p, 12, 12) == px(p, 15, 15)
+
+
+@pytest.mark.parametrize("gene", [2, 3, 4, 8, 9, 13, 14, 15])
+def test_genome_view_tells_each_gene(w, gene):
+    put(w, 5, 5, dna=GENOME)
+    put(w, 9, 9, dna={**GENOME, gene: GENOME[gene] + 30})
+    p = world_view(w, 2)
+    assert px(p, 5, 5) != px(p, 9, 9)
+
+
+def test_genome_colours_are_bright_and_not_grey():
+    for k in range(20000):
+        h = (k * 2654435761) & 0xFFFFFFFF
+        r, g, b = R._genome_col(h)
+        hi, lo = max(r, g, b), min(r, g, b)
+        assert 191 <= hi <= 255 and hi - lo >= hi * 55 // 100 - 1, (h, r, g, b)
+
+
+def test_genome_colours_rarely_repeat():
+    S = np.zeros(1, R.SNAP_DTYPE)[0]
+    colours = set()
+    for k in range(2000):                              # 2000 different genomes
+        S["Food"], S["Metab"], S["Birth"], S["Mod1"] = k % 7, k // 7 % 6, k // 42 % 14, k // 588
+        colours.add(R._genome_col(R._genome_hash(S)))
+    assert len(colours) > 1900
+
+
 def test_messages_memory_and_wars_views_are_gone():
     # removed to save drawing time (user decision, 2026-10-05)
     assert R.WORLD_MODES == ("Environment view", "Biology view (food type+mass)",
-                             "Biology view (simple)", "Biology view (adult module 1)",
+                             "Biology view (genome)", "Biology view (adult module 1)",
                              "Biology view (adult module 2)", "Reproduction", "Evolution tree",
                              "Sensor usage")
     assert R.FRAMES_SHAPE == (8, EnvX, EnvY, 3)

@@ -16,6 +16,7 @@ from .helpers import (BIO_MassUpkeep, DNA_CountAdultModules, DNA_HaveAdultModule
                       DNA_HaveAlltimeModule, DNA_HaveAlltimeModuleLong, DNA_IsTheSameAllTime,
                       FLAGS_GetAttack, FLAGS_GetIsNew, FLAGS_GetMature, FLAGS_GetMemory,
                       MSG_GetMessageIn, MSG_GetMessageOut)
+from .life import EAT_SHARE, EAT_SHARE_9
 from .pascal import pas_div, pas_round
 from .render import SCALE, ZOOM, cell_packet
 
@@ -268,10 +269,15 @@ def GetDNAName(n):
     return DNA_NAMES.get(n, "")
 
 
-def _adult_module_text(v, P, mbz):
+def _share(d3, extra=0):
+    """The % of its victim's Energy an eater with metabolism gene d3 gets
+    (life._eaten_energy)."""
+    return min(100, int(EAT_SHARE[d3]) + extra)
+
+
+def _adult_module_text(v, P, mbz, d3):
     me = int(P["BIOModEnergy"])
     bio_def = pas_round(int(P["BioDef"]) / 2.5) & 0xFF  # DefBioAct in Iteration
-    ex = int(P["BIOEX"])
     adult_en = me * 4 + 25
     eat_own = int(P["BIOEX"]) // 3 + me       # module 25 (Delphi: BIOEX div 2)
     eat_own_hungry = int(P["BIOEX"]) // 2 + me  # module 65
@@ -288,11 +294,12 @@ def _adult_module_text(v, P, mbz):
         7: f"Extra lifetime and energy (+3 Lifetime; +{me} Energy)",
         8: (f"Infinite lifetime for Energy (after Max. Age, when fed: -{me * 3} Energy per "
             "iteration, 1 more per iteration of age above 120)"),
-        9: (f"Extra Food Energy for predators (predator attacks every iteration; parasite "
-            f"+{pas_round(me * mbz * 4)} Energy; small predator +{me * 4} Energy per 1 Mass)"),
+        9: ("Extra Food Energy for predators (predator attacks every iteration; parasite "
+            f"and small predator +{EAT_SHARE_9}% of the victim's Energy, "
+            f"{_share(d3, EAT_SHARE_9)}% in all)"),
         10: "Min. temperature -10 (from birth); Shock if temperature greater than 15",
         11: (f"Extra Energy from primary food (+{pas_round(me * mbz * 3)} Energy; predators "
-             f"+{me} per 1 Mass eaten, parasite +{pas_round(me * mbz * 2)})"),
+             f"and parasite +{me * 2} per 1 Mass eaten)"),
         12: "Reproduction energy discount -25% Childbirth energy",
         13: f"Generates extra Energy if CO greater than {bio_def} (+{me * 3} Energy)",
         14: f"Generates extra Energy if O greater than {bio_def} (+{me * 3} Energy)",
@@ -355,11 +362,12 @@ def _adult_module_text(v, P, mbz):
         52: "Converts 1BIOD -> 1O",
         53: "Converts 1CO -> 1BIOD (-3 Energy, needs some sunlight)",
         54: "Converts 1O -> 1BIOD (-3 Energy)",
-        55: (f"Scavenger: eats a hostile neighbor with Health below 4 (+{(ex // 3) * 2} Energy "
-             "per 1 Mass, takes its Mass)"),
-        56: (f"Scavenger: eats a hostile neighbor with Health below 4 (+{ex // 2} Energy per "
-             "1 Mass, its Mass -> BIOD)"),
-        57: f"Parasite: eats 1 mass from a hostile neighbor (+{(ex // 3) * 2} Energy)",
+        55: ("Scavenger: eats a hostile neighbor with Health under half its Mass "
+             f"(+{_share(d3)}% of its Energy, takes its Mass)"),
+        56: ("Scavenger: eats a hostile neighbor with Health under half its Mass "
+             f"(+{_share(d3)}% of its Energy, its Mass -> BIOD)"),
+        57: (f"Parasite: eats 1 mass from a hostile neighbor (+{_share(d3)}% of the Energy "
+             "in that Mass, which it loses)"),
         58: ("If cell has something to remember then kills all cells around without poison "
              "resistance (-4 Health, -1 Health per kill)"),
         59: ("Food type choice (CO or BIOD->CO) at adulthood based on Sensor4 "
@@ -547,27 +555,27 @@ def GetTxt(B, P, n, title=False):
     tmp = 2 if mbz <= 1 else int(mbz * 2)
     out = ""
     if n in (14, 15):
-        out = _adult_module_text(v, P, mbz)
+        out = _adult_module_text(v, P, mbz, dna[3])
     elif n == 2:
         if v in _FOOD:
             light = " per 1 Light" if v == 0 else ""
             gain = pas_round(int(P[_FOOD_ENERGY[v]]) * mbz)
             out = f"{tmp}{_FOOD[v]} -> {tmp - 1}{_FOOD_TO[v]} + 1 Mass ( +{gain} Energy{light})"
         elif v in (3, 6):
-            gain = pas_round(int(P["BIOEX"]) * mbz)
-            # the prey fights back (user decision, 2026-10-15)
-            out = {3: f"Predator ( +{gain} Energy per 1 Mass; eats a whole neighbor that is not a "
+            # a share of the victim's Energy; the prey fights back (user decision, 2026-10-15)
+            gain = f"+{_share(dna[3])}% of the victim's Energy"
+            out = {3: f"Predator ( {gain}; eats a whole neighbor that is not a "
                       "predator, attacks with chance 1 of 2; a neighbor with more Health fights "
                       "back, 1 of 10 per 1 Health more, unless its Health is under half its "
                       "Mass; beaten off: +1 Shock)",
-                   6: f"Small predator ( +{gain} Energy per 1 Mass; eats a neighbor that is weak, "
+                   6: f"Small predator ( {gain}; eats a neighbor that is weak, "
                       "smaller or not mature)"}[v]
         elif v == 4:
-            # Delphi's text said "per 1 Mass"; the parasite gets this once per bite.
-            # It bites a little (user decision, 2026-10-15)
+            # it bites a little and gets a share of the Energy in the bitten Mass, which the
+            # neighbor loses (user decision, 2026-10-15)
             bite = 1 if mbz <= 1 else tmp - 2
             out = (f"Parasite (takes {bite} Mass from a neighbor that is not a parasite, "
-                   f"+{pas_round(int(P['BIOEX']) * mbz)} Energy)")
+                   f"+{_share(dna[3])}% of the Energy in that Mass)")
         elif v == 99:
             out = "Super Virus"
     elif n == 3:

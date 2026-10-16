@@ -97,7 +97,11 @@
           </div>
           <p class="empty" id="stats-empty">Statistics appear every 50 iterations once the world is running.</p>
           <ul class="stats-list" id="stats-list"></ul>
-          <div class="graph-grid" id="graph-grid"></div>
+          <!-- folded: the server sends no graph points and no history is fetched -->
+          <details class="graphs-box" id="graphs-box">
+            <summary>Graphs</summary>
+            <div class="graph-grid" id="graph-grid"></div>
+          </details>
         </section>
 
         <!-- Admin only: where the time of an iteration goes (GET /api/perf), shown after

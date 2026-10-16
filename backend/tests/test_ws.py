@@ -232,6 +232,27 @@ def test_stats_come_as_new_points_after_the_first(client):
         ws.close()
 
 
+def test_folded_graphs_come_without_points_and_all_when_unfolded(client):
+    # the Graphs list folded: Global Info without the graph points (user decision, 2026-10-16)
+    conn = Conn(client, "ws-14")
+    conn.send_json({"type": "hello", "restore": None, "show": {"graphs": False}})
+    try:
+        js = wait_for(conn, is_type("stats"))["stats"]
+        assert "pages" in js and "graphs" not in js and "append" not in js
+        for _ in range(50):
+            client.post("/api/control/step")
+        js = wait_for(conn, lambda m: is_type("stats")(m) and m["stats"]["version"] > js["version"])["stats"]
+        assert "graphs" not in js and "append" not in js
+        conn.send_json({"type": "show", "graphs": True})       # unfolded: at once, all of it
+        js = wait_for(conn, is_type("stats"), timeout=5)["stats"]
+        assert "graphs" in js and len(js["graphs"]["cells"]) >= 1
+        conn.send_json({"type": "show", "graphs": False})
+        js = wait_for(conn, is_type("stats"), timeout=5)["stats"]
+        assert "graphs" not in js and "append" not in js
+    finally:
+        conn.close()
+
+
 def test_a_page_starting_in_full_screen_gets_no_world_picture(client):
     conn = Conn(client, "ws-13")
     conn.send_json({"type": "hello", "restore": None, "show": {"world": False, "stats": False}})

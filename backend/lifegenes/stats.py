@@ -325,13 +325,14 @@ class Stats:
         add("All mass", f"{self.AllChemCount[0]:.2f}", _change(self.AllChemCount[0], self.AllChemCount[1]))
         return pages
 
-    def to_json(self, since=None):
+    def to_json(self, since=None, graphs=True):
         """The pages and the first graph history; `periods` tells the version of each
         history, the others are fetched with `history_json` when shown.
 
         `since`: the version of the first history a page has. If it can, it gets only the
         points added after it, as `append` (with `since`) instead of `graphs`: one point
-        (~1 KB) instead of all 400 (~100 KB) every 50 iterations (2026-10-07)."""
+        (~1 KB) instead of all 400 (~100 KB) every 50 iterations (2026-10-07).
+        `graphs` False: the pages only, for a page whose graphs are folded."""
         first = self.histories[0]
         js = {
             "version": self.version,
@@ -341,6 +342,8 @@ class Stats:
                       for pg in self.pages],
             "periods": [hist.head() for hist in self.histories],
         }
+        if not graphs:
+            return js
         k = first.points_since(since)
         if k is None:
             js["graphs"] = first.graphs()
