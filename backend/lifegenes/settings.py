@@ -7,7 +7,8 @@ Values use the EnvP field names and meanings (`isDiffusion` is True when diffusi
 A field with `invert` is shown as a checkbox with the opposite meaning, like Delphi's
 "Disable all diffusion". Fields that are not a single EnvP field:
   DiffON_1..3       EnvP.DiffON[1..3]
-  DNAFoodTypeOn_N   EnvP.DNAFoodTypeOn[N]; "Predators" (DNAFoodTypeOn_3) sets 3, 4 and 6
+  DNAFoodTypeOn_N   EnvP.DNAFoodTypeOn[N]; "Predators" (DNAFoodTypeOn_3) sets 3, 4 and 6,
+                    "Omnivores" (DNAFoodTypeOn_7) 7..12
   Gravity           on/off; switching it on sets EnvP.Gravity to 30
 `when` enables a field only while another field has one of the listed values. With
 `hide`, the field is hidden instead (the season sliders, as in CheckBox2Click).
@@ -95,8 +96,7 @@ SCHEMA = [
         _group("Food Energy",
                _range("BIOECO", "CO->O (for 1 Light)", 1, 9),
                _range("BIOEO", "O->CO", 5, 50),
-               _range("BIOEB", "BIOD->O+CO", 5, 50),
-               _range("BIOEX", "Predator (for 1 Mass)", 5, 50)),
+               _range("BIOEB", "BIOD->O+CO", 5, 50)),
         _group(None,
                _range("BIOLifeAdd", "Extra Lifetime", 0, 10),
                _range("BIOStoreEn", "Maximum Energy per 1 Mass", 50, 200)),
@@ -110,7 +110,8 @@ SCHEMA = [
         _group("Additional modules",
                _range("BIOModEnergy", "Global energy profit", 0, 6)),
         _group("Movement",
-               _range("BIOMoveEn", "Energy consumption for 1 turn", 10, 50)),
+               _range("BIOMoveEn", "Energy consumption for 1 turn", 10, 50),
+               _range("BIOMoveEnForMass", "Energy consumption for 1 turn per 1 Mass", 0, 5)),
     ]},
     {"title": "Biology (3)", "groups": [
         _group(None, _check("isViruses", "Allow Viruses")),
@@ -119,7 +120,8 @@ SCHEMA = [
                _check("DNAFoodTypeOn_1", "O -> CO"),
                _check("DNAFoodTypeOn_2", "BIOD -> CO"),
                _check("DNAFoodTypeOn_5", "BIOD -> O"),
-               _check("DNAFoodTypeOn_3", "Predators")),
+               _check("DNAFoodTypeOn_3", "Predators"),
+               _check("DNAFoodTypeOn_7", "Omnivores")),
         _group("Virus adjust",
                _choice("BIOVirusLifeDec", "Life decrease per turn", [0, 1, 2, 3]),
                _choice("BIOVirusEnergyDec", "Energy decrease per turn", [5, 10, 15, 20, 25]),
@@ -216,6 +218,9 @@ def apply_settings(envp, changes):
             P["DiffON"][int(key[7:])] = value
         elif key == "DNAFoodTypeOn_3":
             for n in (3, 4, 6):
+                P["DNAFoodTypeOn"][n] = value
+        elif key == "DNAFoodTypeOn_7":
+            for n in range(7, 13):
                 P["DNAFoodTypeOn"][n] = value
         elif key.startswith("DNAFoodTypeOn_"):
             P["DNAFoodTypeOn"][int(key[14:])] = value

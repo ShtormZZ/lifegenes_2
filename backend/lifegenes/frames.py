@@ -4,8 +4,7 @@ After each iteration the simulation thread hands over a snapshot of the world
 (`WorldFrames.submit`, called under the engine lock). The render thread draws all world
 view modes from it (render.VisualizeAll) while the simulation runs on. If the render
 thread is still busy with the previous snapshot, the iteration is skipped for the
-pictures, so the trails fade once per drawn snapshot rather than once per iteration
-(docs/PLAN2.md, decision 5). The latest state is never lost: a skipped submit is marked
+pictures (docs/PLAN2.md, decision 5). The latest state is never lost: a skipped submit is marked
 pending, and when the render thread is done it asks the engine for a fresh snapshot
 (`refresh`), which the engine gives unless its next iteration will do it anyway.
 
@@ -19,7 +18,7 @@ import numpy as np
 
 from .constants import EnvX, EnvY
 from .render import (FRAMES_SHAPE, PicH, PicW, SNAP_DTYPE, Downsample, ExtractRows,
-                     ExtractSnapshot, VisualizeAll, to_png, to_webp)
+                     DEFAULT_QUALITY, ExtractSnapshot, VisualizeAll, to_png, to_webp)
 
 log = logging.getLogger(__name__)
 
@@ -82,10 +81,11 @@ class WorldFrames:
         with self._cond:
             return self._cond.wait_for(lambda: self.version > version or self._stop, timeout)
 
-    def picture(self, mode, fmt="webp"):
+    def picture(self, mode, fmt="webp", quality=DEFAULT_QUALITY):
         """(version, its, encoded bytes) of world view `mode`, scaled down to the picture
-        size. Encoded once per version; later calls get the cached bytes."""
-        key = (mode, fmt)
+        size; a WebP at `quality` (render.WEBP_LEVELS). Encoded once per version and
+        quality; later calls get the cached bytes."""
+        key = (mode, fmt, quality if fmt == "webp" else None)
         with self._cache_guard:
             lock = self._cache_locks.setdefault(key, threading.Lock())
         with lock:
@@ -96,7 +96,8 @@ class WorldFrames:
             with self._pics_lock:
                 Downsample(self.pics[mode], small)
                 version, its = self.version, self.its
-            cached = (version, its, ENCODERS[fmt](small))
+            data = to_webp(small, quality) if fmt == "webp" else ENCODERS[fmt](small)
+            cached = (version, its, data)
             self._cache[key] = cached
             return cached
 

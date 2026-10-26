@@ -83,8 +83,14 @@ def test_texts_match_the_simulation(w):
     assert txt(w, B, 15).startswith(f"Energy poison: with chance 1 of 2 takes {me * 4} Energy")
     B = put(w, 5, 5, dna={4: 14, 17: 0x01, 18: 0xA0})
     assert txt(w, B, 4) == "Fission if Memory=true"
-    assert txt(w, B, 18) == "change direction every 4 iterations of life"
-    assert ci.GetSensorInfo(42) == "Energy < 5 * Movement Energy"
+    assert txt(w, B, 18) == ("go on as it went while the way is free, else to free position "
+                             "(favorite) (-3 Energy)")
+    # gene 7: where it goes, whom it picks (user decision, 2026-10-16)
+    for v, text in ((0x13, "Goes: Up; picks: Left"), (0xF3, "Goes: Left, as it picks; picks: Left"),
+                    (0x2F, "Goes: Down; picks: Down, as it goes"),
+                    (0xFF, "Goes: Random, as it picks; picks: Random, as it goes")):
+        assert txt(w, put(w, 5, 5, dna={7: v}), 7) == text
+    assert ci.GetSensorInfo(42) == "Energy < 5 * Move price"     # its own (2026-10-16)
     assert ci.GetSensorInfo(86) == "Has given birth"
     assert ci.GetSensorInfo(169) == "If current preferred cell is free"
 
@@ -200,16 +206,45 @@ def test_window_fields(w):
     assert field(d, "Channel") == ""                        # no communication
 
 
+def test_omnivore_texts(w):
+    # the main food for less Energy, the extra one with Memory (user decision, 2026-10-17)
+    from lifegenes import helpers as h
+    from lifegenes.constants import OMNI_EXTRA_PCT, OMNI_MAIN_PCT
+    B = put(w, 5, 5, dna={2: 8})
+    eo, eb = int(P(w)["BIOEO"]), int(P(w)["BIOEB"])
+    assert txt(w, B, 2) == (f"Omnivore: 2O -> 1CO + 1 Mass ( +{eo} Energy, -{100 - OMNI_MAIN_PCT}%); "
+                            "if it has something to remember: 2BIOD -> 1CO + 1 Mass "
+                            f"( +{eb} Energy, -{100 - OMNI_EXTRA_PCT[1]}%)")
+    assert txt(w, put(w, 6, 6, dna={2: 12}), 2).endswith(
+        f"2CO -> 1O + 1 Mass ( +{int(P(w)['BIOECO'])} Energy per 1 Light, -{100 - OMNI_EXTRA_PCT[5]}%)")
+    assert field(ci.cell_info_form(w, 5, 5), "Omnivore eats now") == "Main: O -> CO"
+    h.FLAGS_SetMemory(B, True)
+    assert field(ci.cell_info_form(w, 5, 5), "Omnivore eats now") == "Extra: BIOD -> CO"
+    put(w, 5, 5, dna={2: 1})
+    assert field(ci.cell_info_form(w, 5, 5), "Omnivore eats now") == ""
+
+
+def test_move_price_by_mass(w):
+    # BIOMoveEn + BIOMoveEnForMass per 1 Mass, before the discounts (2026-10-16)
+    P(w)["BIOMoveEn"] = 30
+    P(w)["BIOMoveEnForMass"] = 2
+    B = put(w, 5, 5, dna={8: 47, 17: 0x11}, Mass=10)
+    assert field(ci.cell_info_form(w, 5, 5), "Move price") == "50"
+    assert txt(w, B, 8).startswith("Movement Energy discount. Movement price 28 + 2 per 1 Mass")
+    put(w, 5, 5, Mass=10)                                    # does not move: no price
+    assert field(ci.cell_info_form(w, 5, 5), "Move price") == ""
+
+
 def test_window_costs_match_the_simulation(w):
-    # not Delphi: 58 pays 8 and child module 14 makes the mass cost 1 in the first iteration,
-    # then 2, until adulthood (2026-09-28, 2026-10-06);
+    # not Delphi: 58 pays 8 and child module 14 makes the mass free up to Mass 3, then 3,
+    # until adulthood (2026-09-28, 2026-10-18);
     # 45, 46..50 and child modules 1, 2 cost what Iteration takes since 0.2.0
     def mass_cost(**kw):
-        put(w, 5, 5, dna={8: 58, 13: 14}, Mass=6, **kw)
+        put(w, 5, 5, dna={8: 58, 13: 14}, **kw)
         return field(ci.cell_info_form(w, 5, 5), "Current Mass Energy consumption")
-    assert mass_cost() == "-1"
-    assert mass_cost(LifeCount=3) == "-2"
-    assert mass_cost(mature=True) == "-12"                   # 58 up to Mass 10
+    assert mass_cost(Mass=3) == "0"
+    assert mass_cost(Mass=6) == "-3"
+    assert mass_cost(Mass=6, mature=True) == "-12"           # 58 up to Mass 10
     put(w, 5, 5, dna={8: 45, 9: 47, 13: 1}, Mass=6)
     d = ci.cell_info_form(w, 5, 5)
     adult = -int(P(w)["ConstDNATemp"][25]) - 8 - 1
@@ -250,8 +285,8 @@ def test_mass_module_texts(w):
     B = put(w, 5, 5, dna={8: 54, 9: 58, 13: 14})
     assert txt(w, B, 8) == "Mass maintenance discount -20% Energy per 1 Mass (-1 Energy from Mass 12)"
     assert txt(w, B, 9) == "Fixed Mass maintenance: -12 Energy up to Mass 10, -8 up to 20, -6 above"
-    assert txt(w, B, 13) == ("Mass maintenance for 1 Energy in the first iteration, then 2 until "
-                             "adult, all-time modules 54-58 included")
+    assert txt(w, B, 13) == ("Mass maintenance free up to Mass 3, then 3 Energy until adult, "
+                             "all-time modules 54-58 included")
     B = put(w, 5, 5, dna={8: 56, 9: 57})
     assert txt(w, B, 8) == ("Mass maintenance discount -60% Energy per 1 Mass, -2 Energy "
                             "(-3 Energy from Mass 8)")

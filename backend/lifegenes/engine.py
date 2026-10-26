@@ -9,9 +9,9 @@ The world is shared; the view is per client (`Client`, keyed by the id the brows
 view mode, zoom window, Inspect and the selected cell. The world view pictures are drawn
 for all clients at once by `frames.WorldFrames`.
 
-SYNC (set_sync, an admin's page): the world runs at most SYNC_FPS iterations per second,
-and that page gets the zoom packet of every iteration (Client.sync_packets), not one
-collecting the events of several.
+Refresh (set_refresh, the admin's choice for every page): the time between pictures, or
+SYNC: the world runs at most SYNC_FPS iterations per second, and every page gets the zoom
+packet of every iteration (Client.sync_packets), not one collecting the events of several.
 """
 import logging
 import threading
@@ -24,7 +24,7 @@ from .cellinfo import cell_at, cell_info_form, show_bio_info, zoom_cell_at
 from .environment import ReCalcDNAConsts, ReCalcEnv
 from .frames import ENCODERS, WorldFrames
 from .perf import Perf
-from .render import View, warm_up_render
+from .render import DEFAULT_QUALITY, WEBP_LEVELS, View, warm_up_render
 from .zoom2 import CELL_DTYPE
 from .settings import apply_settings, read_settings, validate
 from .simulation import Simulation
@@ -38,7 +38,7 @@ COMMANDS = ("start", "pause", "step", "restart", "doomsday")
 SEASON_NAMES = {0: "winter", 1: "spring", 2: "summer", 3: "autumn"}
 
 # The world view is drawn after every iteration only while someone watches: a frame was
-# requested within this many seconds. Otherwise its trails would cost CPU for nobody.
+# requested within this many seconds. Otherwise drawing it would cost CPU for nobody.
 WATCH_TIMEOUT_S = 5.0
 
 # How long a frame request waits for pictures that were out of date (nobody watched).
@@ -47,11 +47,16 @@ STALE_WAIT_S = 2.0
 # A client that has not been heard of for this long is forgotten.
 CLIENT_TTL_S = 3600.0
 
-# SYNC, the cinema mode (user decision, 2026-10-14): an admin's page asks the world to run
-# at one of these paces (iterations per second, or slower when an iteration takes longer)
-# and gets the zoom packet of every iteration, for smooth videos. The slowest page that
-# asked sets the pace; it ends when the page disconnects.
+# SYNC, the cinema mode (user decision, 2026-10-14): the world runs at one of these paces
+# (iterations per second, or slower when an iteration takes longer) and the pages get the
+# zoom packet of every iteration, for smooth videos. Since 2026-10-17 the admin sets it for
+# every page and it stays until the admin ends it (it was an admin's page's own, ending
+# with that page).
 SYNC_FPS = (2, 4, 8)
+# Refresh: the time between pictures, ms, for every page (the admin's choice, 2026-10-17;
+# each page chose its own before)
+FRAME_INTERVAL_MS = 500
+FRAME_INTERVAL_RANGE_MS = (50, 10000)
 # Packets of iterations a SYNC page has not been sent yet; the oldest are dropped.
 SYNC_QUEUE = 24
 
@@ -111,7 +116,6 @@ class Client:
         self.watching = False            # has a live connection and shows the world picture
         self.fresh = True                # created, and not yet restored or connected
         self.connections = 0             # open WebSockets (hub.Session): at most one
-        self.sync = 0                    # SYNC fps this page asked for (SYNC_FPS), 0: off
         self.sync_packets = deque(maxlen=SYNC_QUEUE)  # SYNC: (key, meta, bytes) per iteration
 
     def say(self, text):
@@ -140,6 +144,9 @@ class Engine:
         self._thread = threading.Thread(target=self._run, name="lifegenes-engine", daemon=True)
         self._speed_its = 0
         self._speed_t = time.monotonic()
+        self.quality = DEFAULT_QUALITY    # of the world picture: set_quality
+        self.frame_interval_ms = FRAME_INTERVAL_MS   # Refresh: set_refresh
+        self.sync_fps = 0                 # SYNC pace (SYNC_FPS), 0: off; set_refresh
         self._listeners = []
         self.perf = Perf()                    # where the time goes, for the admin (/api/perf)
         self._its_done = 0                    # iterations run, for perf
@@ -244,24 +251,36 @@ class Engine:
     def set_autorestart(self, on):
         self.autorestart = bool(on)
 
-    def set_sync(self, cid, fps):
-        """SYNC for client `cid`'s page: `fps` of SYNC_FPS, or 0 to end it. Raises
-        ValueError for any other pace."""
-        fps = int(fps)
-        if fps and fps not in SYNC_FPS:
-            raise ValueError(f"SYNC pace must be one of {SYNC_FPS}")
-        c = self.client(cid)
-        c.sync = fps
-        c.sync_packets.clear()
-        with self._cond:
-            self._cond.notify()       # the loop may be waiting for the old pace
+    def set_quality(self, level):
+        """Quality of the world picture for every page (render.WEBP_LEVELS), the admin's
+        choice (user decision, 2026-10-16). Raises ValueError for an unknown level."""
+        if level not in WEBP_LEVELS:
+            raise ValueError(f"no picture quality {level}")
+        self.quality = level
+        self._emit()                  # the pages get a picture of the new quality
 
-    @property
-    def sync_fps(self):
-        """The world's pace under SYNC: the slowest of the connected pages that asked for
-        it; 0: as fast as it goes."""
-        paces = [c.sync for c in list(self._clients.values()) if c.sync and c.connections]
-        return min(paces) if paces else 0
+    def set_refresh(self, interval_ms=None, sync=None):
+        """Refresh for every page, the admin's choice (user decision, 2026-10-17): the time
+        between pictures (`interval_ms`, FRAME_INTERVAL_RANGE_MS), and SYNC (`sync`: a pace
+        of SYNC_FPS, or 0 to end it). None keeps one as it is. Raises ValueError for any
+        other value, changing neither."""
+        if sync is not None:
+            sync = int(sync)
+            if sync and sync not in SYNC_FPS:
+                raise ValueError(f"SYNC pace must be one of {SYNC_FPS}")
+        if interval_ms is not None:
+            interval_ms = int(interval_ms)
+            lo, hi = FRAME_INTERVAL_RANGE_MS
+            if not lo <= interval_ms <= hi:
+                raise ValueError(f"the time between pictures must be {lo} to {hi} ms")
+            self.frame_interval_ms = interval_ms
+        if sync is not None and sync != self.sync_fps:
+            self.sync_fps = sync
+            for c in list(self._clients.values()):
+                c.sync_packets.clear()
+            with self._cond:
+                self._cond.notify()       # the loop may be waiting for the old pace
+        self._emit()                      # the pages go by the new pace
 
     def message_for(self, c):
         """Label7 as client `c` sees it: its own click caption or the world's message,
@@ -276,7 +295,7 @@ class Engine:
     def _base_status(self):
         return {"ready": self.ready, "error": self.error, "running": self.running,
                 "autorestart": self.autorestart, "speed": round(self.speed, 1),
-                "sync": self.sync_fps, "its": 0, "cells": 0, "indicators": {}}
+                "sync": self.sync_fps, "interval": self.frame_interval_ms, "quality": self.quality, "its": 0, "cells": 0, "indicators": {}}
 
     def _fill_world(self, st):
         """The shared part of the status that needs the world. Caller holds the lock."""
@@ -356,21 +375,22 @@ class Engine:
         _, meta, data = packet
         return data, meta["fmt"], meta["count"], meta["its"]
 
-    def frame_key(self, cid, kind="world"):
-        """Changes whenever client `cid`'s picture of `kind` does; None for a closed zoom."""
+    def frame_key(self, cid, kind="world", quality=DEFAULT_QUALITY):
+        """Changes whenever client `cid`'s picture of `kind` does; None for a closed zoom.
+        `quality`: of the world picture (render.WEBP_LEVELS)."""
         v = self.client(cid).view
         if kind == "world":
-            return ("world", v.world_mode, self.frames.version)
+            return ("world", v.world_mode, self.frames.version, quality)
         if not v.zoom_on:
             return None
         return ("zoom", self._world_serial, v.zoom_serial)
 
-    def frame_packet(self, cid, kind="world", fmt="webp", mode=None):
+    def frame_packet(self, cid, kind="world", fmt="webp", mode=None, quality=DEFAULT_QUALITY):
         """(key, meta, bytes) of client `cid`'s picture of `kind`, None until the world is
         ready or while the zoom is closed.
 
         "world": the world view mode of the client, shared by everybody and encoded once
-        per version. "zoom": the client's own zoom series, its frames stacked vertically;
+        per version and `quality` (render.WEBP_LEVELS). "zoom": the client's own zoom series, its frames stacked vertically;
         the same series is served until the world or the zoom changes, so a repeated
         request does not advance the animation. Only the copy of the window is taken under
         the lock; drawing and encoding run without it."""
@@ -385,9 +405,10 @@ class Engine:
                 version = self.frames.version
                 self.touch_frames(force=True)
                 self.frames.wait(version, STALE_WAIT_S)
-            version, its, data = self.frames.picture(mode, fmt)
-            meta = {"kind": "world", "mode": mode, "fmt": fmt, "count": 1, "its": its}
-            return ("world", mode, version), meta, data
+            version, its, data = self.frames.picture(mode, fmt, quality)
+            meta = {"kind": "world", "mode": mode, "fmt": fmt, "count": 1, "its": its,
+                    "quality": quality}
+            return ("world", mode, version, quality), meta, data
         if not v.zoom_on:
             return None
         with c.lock:
@@ -708,14 +729,14 @@ class Engine:
                 v.accumulate(self.sim.world)
 
     def _sync_packets(self, at):
-        """SYNC: the zoom packet of this iteration for each page that asked for it, queued
+        """SYNC: the zoom packet of this iteration for each page with a zoom window, queued
         in the order of the iterations for the hub to send them all. `at`: when the
         iteration was due, so that the packets go by the beat. After _world_changed, so
         that its key is the one frame_packet would give. Caller holds the lock."""
         w = self.sim.world
         for c in list(self._clients.values()):
             v = c.view
-            if not (c.sync and c.connections and v.zoom_on and v.zoom_vis == "v2"):
+            if not (self.sync_fps and c.connections and v.zoom_on and v.zoom_vis == "v2"):
                 continue
             key = ("zoom", self._world_serial, v.zoom_serial, "cells")
             meta, data = cells_packet(v, v.zoom_slice(w), v.take_events(), v.zoom_sun(w),

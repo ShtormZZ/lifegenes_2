@@ -10,7 +10,8 @@ import numpy as np
 from numba import njit
 
 from .constants import DNAVar, EnvX, EnvY, PIC1, PIC2, PIC3, PIC4, PIC5, PIC6, PIC7
-from .helpers import FLAGS_SetAttack, FLAGS_SetFree, FLAGS_SetIsNew, FLAGS_SetMature, FLAGS_SetMemory
+from .helpers import (FLAGS_SetAttack, FLAGS_SetFree, FLAGS_SetIsNew, FLAGS_SetMature, FLAGS_SetMemory,
+                      FoodTypeOn)
 from .pascal import pas_random, pas_random_float, pas_round, pas_trunc
 
 _JIT = dict(cache=True, nogil=True)
@@ -31,14 +32,13 @@ def set_default_params(envp):
     P["Temp_Down"] = 10
     P["Sun_Up"] = 10
     P["Sun_Down"] = 0
-    P["BioMut"] = 15
+    P["BioMut"] = 20
     P["BioDef"] = 35
     P["BIOECO"] = 5
     P["BIOEO"] = 35
     P["BIOEB"] = 25
-    P["BIOEX"] = 25
     P["BIOLifeAdd"] = 0
-    P["BIOStoreEn"] = 150
+    P["BIOStoreEn"] = 120
     P["BIOMatureAge"] = 6
     P["BIOModEnergy"] = 4
     P["isDev"] = True
@@ -49,13 +49,14 @@ def set_default_params(envp):
     P["SeasonRad"] = 0
     P["SeasonIts"] = 2000
     P["BIOBirthEnergy"] = 250
-    P["BIOMoveEn"] = 30
+    P["BIOMoveEn"] = 20
+    P["BIOMoveEnForMass"] = 3
     P["EnvCreateType"] = 0
     P["EnvCreateMainChem"] = 0
     P["BIODevMax"] = 10
     P["DiffON"][1:4] = 1
     P["Gravity"] = 0
-    P["DNAFoodTypeOn"][0:7] = 1
+    P["DNAFoodTypeOn"][0:13] = 1
     P["isViruses"] = True
     P["AutoBalance"] = False
     P["AutoTarget"] = 80000
@@ -64,7 +65,7 @@ def set_default_params(envp):
     P["BIOVirusLifeDec"] = 2
     P["BIOVirusEnergyDec"] = 20
     P["BIOVirusVictimLifeDec"] = 3
-    P["BIOVirusVictimDeathChance"] = 20
+    P["BIOVirusVictimDeathChance"] = 30
     P["BIOTempPenalty"] = 1
     P["BioDna"][:] = 0
     P["BioDna"][3] = 2
@@ -103,7 +104,6 @@ def RandomParams(envp):
     P.BIOECO = _rnd_int(5) + 2
     P.BIOEO = _rnd_int(30) + 10
     P.BIOEB = _rnd_int(30) + 10
-    P.BIOEX = _rnd_int(30) + 20
 
     P.BIOLifeAdd = _rnd_int(9)
     P.BIOStoreEn = 60 + _rnd_int(90)
@@ -147,6 +147,8 @@ def RandomParams(envp):
     P.DNAFoodTypeOn[3] = predators
     P.DNAFoodTypeOn[4] = predators
     P.DNAFoodTypeOn[6] = predators
+    for f in range(7, 13):            # the omnivores: always (user decision, 2026-10-17)
+        P.DNAFoodTypeOn[f] = 1
 
     P.DiffON[1] = 1
     P.DiffON[2] = 1
@@ -155,6 +157,8 @@ def RandomParams(envp):
         P.DiffON[pas_random(3) + 1] = 0
 
     P.StartRandomBio = True
+    # drawn last, so the draws above stay as they were (user decision, 2026-10-16)
+    P.BIOMoveEnForMass = pas_random(6)
 
 
 # Delphi: Unit1.pas, TForm1.ReCalcDNAConsts - energy cost of the minimum-temperature gene
@@ -422,7 +426,7 @@ def PrepareBio(envp, BioMass):
                 B.DNA[1] = _rnd_int(DNAVar[1] + 1)
                 while True:
                     B.DNA[2] = _rnd_int(DNAVar[2] + 1)
-                    if P.DNAFoodTypeOn[B.DNA[2]]:
+                    if FoodTypeOn(P, B.DNA[2]):
                         break
                 B.DNA[3] = _rnd_int(DNAVar[3] + 1)
                 B.DNA[4] = _rnd_int(DNAVar[4] + 1)
@@ -439,12 +443,12 @@ def PrepareBio(envp, BioMass):
                 B.DNA[12] = _rnd_int(DNAVar[12] + 1)
                 B.DNA[13] = _rnd_int(DNAVar[13] + 1)
                 B.DNA[14] = _rnd_int(DNAVar[14] + 1)
-                if pas_random(2) == 0:
+                if pas_random(3) == 0:
                     B.DNA[15] = _rnd_int(DNAVar[15] + 1)
                 else:
                     B.DNA[15] = 0
                 for k in range(21, 25):
-                    if pas_random(2) == 0:
+                    if pas_random(3) == 0:
                         B.DNA[k] = _rnd_int(DNAVar[k] + 1)
                     else:
                         B.DNA[k] = 0

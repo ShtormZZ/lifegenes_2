@@ -11,18 +11,19 @@ arithmetic can leave 0..255.
 import numpy as np
 from numba import njit
 
-from .constants import DNAMax, DNAVar, EnvX, EnvY
+from .constants import (DNAMax, DNAVar, OMNI_EXTRA, OMNI_EXTRA_PCT, OMNI_FIRST, OMNI_LAST, OMNI_MAIN,
+                        OMNI_MAIN_PCT, EnvX, EnvY)
 from .helpers import (
     BIO_DecisionA, BIO_DecisionB, BIO_EraseCell, BIO_EraseCellMassToEnv, BIO_LifeIsLow,
     BIO_MassUpkeep, BIO_SetCommonDNA, DNA_CheckAdultModule, DNA_CountAdultModules, DNA_HaveAdultModule,
     DNA_HaveAlltimeModule, DNA_HaveAlltimeModuleLong, DNA_IsAntiPoison, DNA_IsAntiPredator,
-    DNA_IsAntiVirus, DNA_IsKin, DNA_IsPoison, FLAGS_GetAttack, FLAGS_GetIsNew, FLAGS_GetMature,
+    DNA_IsAntiVirus, DNA_IsKin, DNA_IsPoison, FLAGS_GetAttack, FoodTypeOn, FLAGS_GetIsNew, FLAGS_GetMature,
     FLAGS_GetMemory, FLAGS_SetAttack, FLAGS_SetFree, FLAGS_SetIsNew, FLAGS_SetMature,
     FLAGS_SetMemory, GetX, GetY, MISC_GetRandomFromThree, MISC_GetRandomFromTwo,
     MISC_Left4Bits, MISC_Right4Bits, MSG_GetMessageIn, MSG_GetMessageOut, MSG_ResetMessages,
     MSG_SetMessageIn, MSG_SetMessageOut,
 )
-from .pascal import pas_div, pas_mod, pas_random, pas_round, pas_trunc, u8
+from .pascal import pas_div, pas_random, pas_round, pas_trunc, u8
 
 _JIT = dict(cache=True, nogil=True)
 
@@ -262,6 +263,13 @@ def LookInDir(BioMass, EnvO, EnvCO, EnvBI, x, y, pos, LookType, LookPar):
 # so only the sensors that look at the neighbours get them (2026-10-01: the life phase -25 %).
 
 @njit(**_JIT)
+def _move_price(P, Bio):
+    """What a move of the cell costs before the discounts: BIOMoveEn, and BIOMoveEnForMass
+    more per 1 Mass (user decision, 2026-10-16; before, the same for all)."""
+    return np.int64(P.BIOMoveEn) + max(np.int64(Bio.Mass), 0) * np.int64(P.BIOMoveEnForMass)
+
+
+@njit(**_JIT)
 def _sensor_inner(code, Bio, P, NoFood, Shock, DAge, isAttacked, Mature, MsgRcvd, Memory):
     """Sensors 1..100: the cell itself."""
     if code == 1:
@@ -282,10 +290,11 @@ def _sensor_inner(code, Bio, P, NoFood, Shock, DAge, isAttacked, Mature, MsgRcvd
         return Bio.Energy < (code - 16) * 10
     if 27 <= code <= 37:
         return Bio.Energy > (code - 27) * 10
+    # the price of the cell's own move (2026-10-16; was BIOMoveEn, the same for all)
     if 38 <= code <= 41:
-        return Bio.Energy > P.BIOMoveEn * (code - 37)
+        return Bio.Energy > _move_price(P, Bio) * (code - 37)
     if code == 42:
-        return Bio.Energy < P.BIOMoveEn * 5
+        return Bio.Energy < _move_price(P, Bio) * 5
     if code == 43:
         return Bio.Energy > P.BIOModEnergy * 5
     if code == 44:
@@ -406,14 +415,14 @@ def _sensor_env(code, co, o, bi, ESun, ETemp):
 
 
 @njit(**_JIT)
-def _sensor_look(code, BioMass, EnvO, EnvCO, EnvBI, x, y, likepos):
+def _sensor_look(code, BioMass, EnvO, EnvCO, EnvBI, x, y, likemove):
     """Sensors 169..190: the neighbouring place in the favourite direction."""
     if code == 169:
-        return LookInDir(BioMass, EnvO, EnvCO, EnvBI, x, y, likepos, 0, 0)
+        return LookInDir(BioMass, EnvO, EnvCO, EnvBI, x, y, likemove, 0, 0)
     if 170 <= code <= 187:
         look_type = (code - 170) // 3 + 1
         look_par = ((code - 170) % 3 + 1) * 10
-        return LookInDir(BioMass, EnvO, EnvCO, EnvBI, x, y, likepos, look_type, look_par)
+        return LookInDir(BioMass, EnvO, EnvCO, EnvBI, x, y, likemove, look_type, look_par)
     return False
 
 
@@ -485,64 +494,62 @@ def _emergency_condition(k, Sensor, Memory, MsgRcvd, dna10, dna11):
     return BIO_DecisionB(Sensor[1], Sensor[2], Sensor[3], Sensor[4], Memory, MsgRcvd > 0, dna11)
 
 
+LIKE_AS_OTHER = 15     # a half of gene 7 that takes the other half's direction
+
+
+@njit(**_JIT)
+def _like_one(v):
+    """A favourite direction (1..4) from a half of gene 7 (0..14). Delphi's values 0..14
+    (LifeThreads.pas:356); its 15..26, one direction twice as likely, are gone."""
+    if v == 0:
+        return pas_random(4) + 1
+    if v <= 4:
+        return np.int64(v)
+    if v == 5:
+        return MISC_GetRandomFromTwo(1, 2)
+    if v == 6:
+        return MISC_GetRandomFromTwo(1, 3)
+    if v == 7:
+        return MISC_GetRandomFromTwo(1, 4)
+    if v == 8:
+        return MISC_GetRandomFromTwo(2, 3)
+    if v == 9:
+        return MISC_GetRandomFromTwo(2, 4)
+    if v == 10:
+        return MISC_GetRandomFromTwo(3, 4)
+    if v == 11:
+        return MISC_GetRandomFromThree(1, 2, 3)
+    if v == 12:
+        return MISC_GetRandomFromThree(1, 2, 4)
+    if v == 13:
+        return MISC_GetRandomFromThree(1, 3, 4)
+    return MISC_GetRandomFromThree(2, 3, 4)  # 14
+
+
 @njit(**_JIT)
 def _likepos(dna7):
-    # Delphi: LifeThreads.pas:356
-    if dna7 == 0:
-        return pas_random(4) + 1
-    if 1 <= dna7 <= 4:
-        return np.int64(dna7)
-    if dna7 == 5:
-        return MISC_GetRandomFromTwo(1, 2)
-    if dna7 == 6:
-        return MISC_GetRandomFromTwo(1, 3)
-    if dna7 == 7:
-        return MISC_GetRandomFromTwo(1, 4)
-    if dna7 == 8:
-        return MISC_GetRandomFromTwo(2, 3)
-    if dna7 == 9:
-        return MISC_GetRandomFromTwo(2, 4)
-    if dna7 == 10:
-        return MISC_GetRandomFromTwo(3, 4)
-    if dna7 == 11:
-        return MISC_GetRandomFromThree(1, 2, 3)
-    if dna7 == 12:
-        return MISC_GetRandomFromThree(1, 2, 4)
-    if dna7 == 13:
-        return MISC_GetRandomFromThree(1, 3, 4)
-    if dna7 == 14:
-        return MISC_GetRandomFromThree(2, 3, 4)
-    if dna7 == 15:
-        return MISC_GetRandomFromThree(1, 1, 2)
-    if dna7 == 16:
-        return MISC_GetRandomFromThree(1, 1, 3)
-    if dna7 == 17:
-        return MISC_GetRandomFromThree(1, 1, 4)
-    if dna7 == 18:
-        return MISC_GetRandomFromThree(2, 2, 1)
-    if dna7 == 19:
-        return MISC_GetRandomFromThree(2, 2, 3)
-    if dna7 == 20:
-        return MISC_GetRandomFromThree(2, 2, 4)
-    if dna7 == 21:
-        return MISC_GetRandomFromThree(3, 3, 1)
-    if dna7 == 22:
-        return MISC_GetRandomFromThree(3, 3, 2)
-    if dna7 == 23:
-        return MISC_GetRandomFromThree(3, 3, 4)
-    if dna7 == 24:
-        return MISC_GetRandomFromThree(4, 4, 1)
-    if dna7 == 25:
-        return MISC_GetRandomFromThree(4, 4, 2)
-    return MISC_GetRandomFromThree(4, 4, 3)  # 26, the largest value (DNAVar[7])
+    """The two favourite directions of gene 7 (user decision, 2026-10-16; before, one for
+    all): (where the cell goes, from the high half: moves, its children, the Look sensors;
+    whom it picks, from the low half: whom it eats, attacks, bites or infects, and its
+    partner). LIKE_AS_OTHER in a half: the same direction as the other half, the same draw;
+    in both: random."""
+    hi = dna7 >> 4
+    lo = dna7 & 0x0F
+    if hi == LIKE_AS_OTHER and lo == LIKE_AS_OTHER:
+        d = pas_random(4) + 1
+        return d, d
+    if hi == LIKE_AS_OTHER:
+        d = _like_one(lo)
+        return d, d
+    if lo == LIKE_AS_OTHER:
+        d = _like_one(hi)
+        return d, d
+    return _like_one(hi), _like_one(lo)
 
 
 @njit(**_JIT)
 def _food_type_on(P, food):
-    # Delphi bug #9 (fixed): DNAFoodTypeOn[99] (Doomsday viruses) read past the array.
-    if food > 6:
-        return False
-    return P.DNAFoodTypeOn[food] != 0
+    return FoodTypeOn(P, food)
 
 
 @njit(**_JIT)
@@ -568,7 +575,7 @@ def _mutate(P, child):
     2026-10-01; Delphi drew 1..24)."""
     tmp = pas_random(DNAMax - 1) + 2
     tmp2 = pas_random(DNAVar[tmp] + 1)
-    if tmp != 2 or P.DNAFoodTypeOn[tmp2] != 0:
+    if tmp != 2 or FoodTypeOn(P, tmp2):
         child.DNA[tmp] = tmp2
         return True
     return False
@@ -604,6 +611,12 @@ def _give_energy(P, V, e):
 # first 20..100, 40 % per x1)
 EAT_SHARE = np.array([40, 50, 60, 70, 85, 100], dtype=np.int64)
 EAT_SHARE_9 = 30
+
+# Energy for 1 Mass a cell eats of itself: adult module 25 and emergency gene 12 = 1..3,
+# module 65 (+ ModEnergy for the modules). Fixed at what the removed BIOEX 25 gave
+# (div 3, div 2) (user decision, 2026-10-16)
+OWN_MASS_ENERGY = 8
+OWN_MASS_ENERGY_65 = 12
 
 
 @njit(**_JIT)
@@ -828,7 +841,8 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                 if ShockResist == 4:
                     Enrgy -= 8
 
-            likepos = _likepos(Bio.DNA[7])
+            # where it goes and whom it picks (gene 7's halves)
+            likemove, liketarget = _likepos(Bio.DNA[7])
 
             # movement discount: 1 Energy per iteration less than in Delphi, so 46 is free
             # (user decision, 2026-09-27)
@@ -851,32 +865,45 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
 
             NoFood = True
             Shock = 0  # from here: a predator beaten off takes some
-            food = Bio.DNA[2]
             adult11 = DNA_HaveAdultModule(Bio, 11) and Mature
             adult9 = DNA_HaveAdultModule(Bio, 9) and Mature
+            # An omnivore (7..12) eats its main food, or its extra food while the Memory flag
+            # is set, for the % of the Energy it keeps (user decision, 2026-10-17). The
+            # others eat their food for all of it.
+            food = np.int64(Bio.DNA[2])
+            foodpct = np.int64(100)
+            if OMNI_FIRST <= food <= OMNI_LAST:
+                if Memory:
+                    foodpct = OMNI_EXTRA_PCT[food - OMNI_FIRST]
+                    food = OMNI_EXTRA[food - OMNI_FIRST]
+                else:
+                    foodpct = np.int64(OMNI_MAIN_PCT)
+                    food = OMNI_MAIN[food - OMNI_FIRST]
 
             if food == 0:  # CO -> O, needs light
                 if EnvCO[x, y] >= tmp and ESun > 0:
                     EnvCO[x, y] -= tmp
                     EnvO[x, y] += tmp - 1
-                    Enrgy += pas_round(P.BIOECO * ESun * Mbz)
+                    e = pas_round(P.BIOECO * ESun * Mbz)
                     if adult11:
-                        Enrgy += pas_round(P.BIOModEnergy * Mbz * 3)
+                        e += pas_round(P.BIOModEnergy * Mbz * 3)
+                    Enrgy += pas_div(e * foodpct, 100)
                     Bio.Mass += 1
                     NoFood = False
             elif food == 1:  # O -> CO
                 if EnvO[x, y] >= tmp:
                     EnvO[x, y] -= tmp
                     EnvCO[x, y] += tmp - 1
-                    Enrgy += pas_round(P.BIOEO * Mbz)
+                    e = pas_round(P.BIOEO * Mbz)
                     if adult11:
-                        Enrgy += pas_round(P.BIOModEnergy * Mbz * 3)
+                        e += pas_round(P.BIOModEnergy * Mbz * 3)
+                    Enrgy += pas_div(e * foodpct, 100)
                     Bio.Mass += 1
                     NoFood = False
             elif food == 3:  # predator
                 # 1 of 2 (user decision, 2026-10-15; was 1 of 3, Delphi's)
                 if pas_random(2) == 0 or adult9:
-                    pos = LookForNearLife(BioMass, x, y, likepos, napr, q)
+                    pos = LookForNearLife(BioMass, x, y, liketarget, napr, q)
                     if pos > 0:
                         ypos = GetY(y, pos)
                         xpos = GetX(x, pos)
@@ -919,7 +946,7 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                 # it bites a little: 1 Mass at metabolism up to x1, 1 less than the
                 # food amount above that (user decision, 2026-10-15; was tmp - 1)
                 bite = 1 if Mbz <= 1 else tmp - 2
-                pos = LookForNearLife(BioMass, x, y, likepos, napr, q)
+                pos = LookForNearLife(BioMass, x, y, liketarget, napr, q)
                 if pos > 0:
                     ypos = GetY(y, pos)
                     xpos = GetX(x, pos)
@@ -949,22 +976,24 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                 if EnvBI[x, y] >= tmp:
                     EnvBI[x, y] -= tmp
                     EnvCO[x, y] += tmp - 1
-                    Enrgy += pas_round(P.BIOEB * Mbz)
+                    e = pas_round(P.BIOEB * Mbz)
                     if adult11:
-                        Enrgy += pas_round(P.BIOModEnergy * Mbz * 3)
+                        e += pas_round(P.BIOModEnergy * Mbz * 3)
+                    Enrgy += pas_div(e * foodpct, 100)
                     Bio.Mass += 1
                     NoFood = False
             elif food == 5:  # BIOD -> O
                 if EnvBI[x, y] >= tmp:
                     EnvBI[x, y] -= tmp
                     EnvO[x, y] += tmp - 1
-                    Enrgy += pas_round(P.BIOEB * Mbz)
+                    e = pas_round(P.BIOEB * Mbz)
                     if adult11:
-                        Enrgy += pas_round(P.BIOModEnergy * Mbz * 3)
+                        e += pas_round(P.BIOModEnergy * Mbz * 3)
+                    Enrgy += pas_div(e * foodpct, 100)
                     Bio.Mass += 1
                     NoFood = False
             elif food == 6:  # small predator
-                pos = LookForNearLife(BioMass, x, y, likepos, napr, q)
+                pos = LookForNearLife(BioMass, x, y, liketarget, napr, q)
                 if pos > 0:
                     ypos = GetY(y, pos)
                     xpos = GetX(x, pos)
@@ -1144,7 +1173,7 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                     # 19, 20, 35: user decision, 2026-09-28 (see cellinfo for what Delphi did)
                     elif modn == 19:  # energy poison
                         if pas_random(2) == 0:
-                            pos = LookForNearLife(BioMass, x, y, likepos, napr, q)
+                            pos = LookForNearLife(BioMass, x, y, liketarget, napr, q)
                             if pos > 0:
                                 ypos = GetY(y, pos)
                                 xpos = GetX(x, pos)
@@ -1161,7 +1190,7 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                                     V.Actions = 53
                     elif modn == 20:  # strong poison
                         if pas_random(2) == 0:
-                            pos = LookForNearLife(BioMass, x, y, likepos, napr, q)
+                            pos = LookForNearLife(BioMass, x, y, liketarget, napr, q)
                             if pos > 0:
                                 ypos = GetY(y, pos)
                                 xpos = GetX(x, pos)
@@ -1189,12 +1218,12 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                             Bio.Mass += 1
                     # 24: shock protection + extra energy on shock
                     elif modn == 25:
-                        # BIOEX div 3 + ModEnergy per Mass (Delphi: BIOEX div 2 + ModEnergy)
+                        # OWN_MASS_ENERGY + ModEnergy per Mass (Delphi: BIOEX div 2 + ModEnergy)
                         # (user decision, 2026-09-27)
                         if Bio.Mass > P.BIOMatureAge:
                             Bio.Mass -= 1
                             Bio.Life -= 1
-                            Enrgy += pas_div(P.BIOEX, 3) + P.BIOModEnergy
+                            Enrgy += OWN_MASS_ENERGY + P.BIOModEnergy
                             EnvBI[x, y] += 1
                     # 26: protection from viruses
                     elif modn == 27:
@@ -1217,7 +1246,7 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                             Enrgy += P.BIOModEnergy * 3
                     elif modn == 32:
                         if not NoFood:
-                            pos = LookForNearLife(BioMass, x, y, likepos, napr, q)
+                            pos = LookForNearLife(BioMass, x, y, liketarget, napr, q)
                             if pos > 0:
                                 ypos = GetY(y, pos)
                                 xpos = GetX(x, pos)
@@ -1226,7 +1255,7 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                                     _give_energy(P, V, P.BIOModEnergy * 5)
                                 Enrgy -= P.BIOModEnergy
                     elif modn == 33:
-                        pos = LookForNearLife(BioMass, x, y, likepos, napr, q)
+                        pos = LookForNearLife(BioMass, x, y, liketarget, napr, q)
                         if pos > 0:
                             ypos = GetY(y, pos)
                             xpos = GetX(x, pos)
@@ -1236,7 +1265,7 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                     # 34: kills a virus on attack for 20 energy
                     elif modn == 35:  # killer
                         if (not NoFood) and Enrgy > 20 and pas_random(2) == 0:
-                            pos = LookForNearLife(BioMass, x, y, likepos, napr, q)
+                            pos = LookForNearLife(BioMass, x, y, liketarget, napr, q)
                             if pos > 0:
                                 ypos = GetY(y, pos)
                                 xpos = GetX(x, pos)
@@ -1255,7 +1284,7 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                                     Bio.Actions = 40 + pos
                                     V.Actions = 55
                     elif modn == 36:  # loner
-                        pos = LookForNearLife(BioMass, x, y, likepos, napr, q)
+                        pos = LookForNearLife(BioMass, x, y, liketarget, napr, q)
                         if pos == 0:
                             Enrgy += P.BIOModEnergy * 10
                     elif modn == 37:  # collective energy
@@ -1303,7 +1332,7 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                             Bio.Life -= 3
                             Enrgy -= P.BIOVirusEnergyDec
                             if not NoFood:
-                                pos = LookForNearLife(BioMass, x, y, likepos, napr, q)
+                                pos = LookForNearLife(BioMass, x, y, liketarget, napr, q)
                                 if pos > 0:
                                     ypos = GetY(y, pos)
                                     xpos = GetX(x, pos)
@@ -1333,7 +1362,7 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                                         _wound(EnvO, EnvCO, EnvBI, V, xpos, ypos, 5)
                     # 47: newborn bonus
                     elif modn == 48:  # energy vampire
-                        pos = LookForNearLife(BioMass, x, y, likepos, napr, q)
+                        pos = LookForNearLife(BioMass, x, y, liketarget, napr, q)
                         if pos > 0:
                             ypos = GetY(y, pos)
                             xpos = GetX(x, pos)
@@ -1373,7 +1402,7 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                             EnvBI[x, y] += 1
                             Enrgy -= 3
                     elif modn == 55:  # scavenger
-                        pos = LookForNearLife(BioMass, x, y, likepos, napr, q)
+                        pos = LookForNearLife(BioMass, x, y, liketarget, napr, q)
                         if pos > 0:
                             ypos = GetY(y, pos)
                             xpos = GetX(x, pos)
@@ -1393,7 +1422,7 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                                 Bio.Actions = 10 + pos
                                 V.Actions = 55
                     elif modn == 56:  # scavenger -> BIOD
-                        pos = LookForNearLife(BioMass, x, y, likepos, napr, q)
+                        pos = LookForNearLife(BioMass, x, y, liketarget, napr, q)
                         if pos > 0:
                             ypos = GetY(y, pos)
                             xpos = GetX(x, pos)
@@ -1412,7 +1441,7 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                                 Bio.Actions = 10 + pos
                                 V.Actions = 55
                     elif modn == 57:  # parasite
-                        pos = LookForNearLife(BioMass, x, y, likepos, napr, q)
+                        pos = LookForNearLife(BioMass, x, y, liketarget, napr, q)
                         if pos > 0:
                             ypos = GetY(y, pos)
                             xpos = GetX(x, pos)
@@ -1467,12 +1496,12 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                         if NoFood:
                             Bio.Mass -= 1
                             Bio.Life -= 1
-                            Enrgy += pas_div(P.BIOEX, 2) + P.BIOModEnergy
+                            Enrgy += OWN_MASS_ENERGY_65 + P.BIOModEnergy
                             EnvBI[x, y] += 1
                     # 66: kills an attacking virus for health; 67: free sensors; 68: poisonous
                     # 69..71 (user decision, 2026-09-29)
                     elif modn == 69:  # loner breed: birth for half the energy when alone
-                        pos = LookForNearLife(BioMass, x, y, likepos, napr, q)
+                        pos = LookForNearLife(BioMass, x, y, liketarget, napr, q)
                         if pos == 0:
                             EBorn = pas_div(EBorn, 2)
                     elif modn == 70:  # collective defence: -2 Shock per kin neighbour
@@ -1481,7 +1510,7 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                     elif modn == 71:  # collective active defence: bites a stranger
                         pos2 = BioNearCountRelated(BioMass, x, y, Bio.DNA[1])
                         if pos2 > 0:
-                            pos = LookForNearLife(BioMass, x, y, likepos, napr, q)
+                            pos = LookForNearLife(BioMass, x, y, liketarget, napr, q)
                             if pos > 0:
                                 ypos = GetY(y, pos)
                                 xpos = GetX(x, pos)
@@ -1559,7 +1588,7 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                     elif code <= 168:
                         Sensor[j] = _sensor_env(code, EnvCO[x, y], EnvO[x, y], EnvBI[x, y], ESun, ETemp)
                     elif code <= 190:
-                        Sensor[j] = _sensor_look(code, BioMass, EnvO, EnvCO, EnvBI, x, y, likepos)
+                        Sensor[j] = _sensor_look(code, BioMass, EnvO, EnvCO, EnvBI, x, y, likemove)
                     else:
                         Sensor[j] = _sensor_vision(code, Bio, BioMass, x, y)
                     if not FreeSensors:
@@ -1588,8 +1617,8 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                 #   5. otherwise the victim becomes a virus.
                 if Bio.DNA[4] == 10 and P.isViruses and Bio.Energy > 10 and Bio.Life > 1:
                     # a living neighbour that is not new in this iteration (isUsed skips new
-                    # ones), the preferred direction (gene 7) first; 0: nobody around
-                    pos = LookForNearLife(BioMass, x, y, likepos, napr, q)
+                    # ones), the preferred direction (gene 7's low half) first; 0: nobody around
+                    pos = LookForNearLife(BioMass, x, y, liketarget, napr, q)
                     if pos > 0:
                         ypos = GetY(y, pos)
                         xpos = GetX(x, pos)
@@ -1708,7 +1737,7 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                     BaseEnrg = pas_div(pas_div(2 * Bio.Energy, 3), 2)
                     mut = _mutation_rate(P, Bio)
                     for j in range(1, Childs + 1):
-                        pos = LookForNearFree(BioMass, x, y, likepos, napr, q)
+                        pos = LookForNearFree(BioMass, x, y, likemove, napr, q)
                         if pos > 0:
                             if j == 1:
                                 Bio.Energy = pas_div(2 * Bio.Energy, 3)
@@ -1723,6 +1752,7 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                             FLAGS_SetMature(C, False)
                             FLAGS_SetMemory(C, False)
                             C.Actions = 0
+                            C.MoveCost = 0
                             if Childs == 2:
                                 C.Actions = 60 + pos
 
@@ -1784,7 +1814,7 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                                 for k in range(2, DNAMax + 1):
                                     C.DNA[k] = Bio.DNA[k]
                             else:  # sexual reproduction: look for a partner
-                                pos = LookForNearPartner(BioMass, x, y, likepos)
+                                pos = LookForNearPartner(BioMass, x, y, liketarget)
                                 if pos > 0:
                                     xpos2 = GetX(x, pos)
                                     ypos2 = GetY(y, pos)
@@ -1858,9 +1888,18 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                             Bio.Energy = Bio.Energy - AdultEnMod
 
             # --- movement ---
+            # how its last move ended: the direction, 0xF0 if made (direction 10 goes on)
+            last = np.int64(Bio.NextMovie)
             Bio.NextMovie = 0
+            Bio.MoveCost = 0
+            # the price of a move, by its Mass, free with adult 41; a move needs 10 Energy
+            # more (user decision, 2026-10-16; 41 needed BIOMoveEn + 10, discounts above
+            # BIOMoveEn less than 10)
+            cost = _move_price(P, Bio) - MoveDiscount
+            if cost < 0 or (DNA_HaveAdultModule(Bio, 41) and Mature):
+                cost = 0
             if (MISC_Left4Bits(Bio.DNA[17]) > 0 and Bio.Life > 1 and not dead
-                    and Bio.Energy > P.BIOMoveEn - MoveDiscount + 10):
+                    and Bio.Energy > cost + 10):
                 c = MISC_Left4Bits(Bio.DNA[17])
                 zzz = _condition(1 if c >= 12 else c, Sensor, Memory, MsgRcvd,
                                  Bio.DNA[10], Bio.DNA[11], NoFood, isAttacked)
@@ -1870,8 +1909,9 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                     zzz = _condition(1 if c >= 12 else c, Sensor, Memory, MsgRcvd,
                                      Bio.DNA[10], Bio.DNA[11], NoFood, isAttacked)
                     tmp4 = MISC_Left4Bits(Bio.DNA[18]) if zzz else MISC_Right4Bits(Bio.DNA[18])
+                    look = tmp4 > 10              # it looks for a free place: 3 Energy
                     if tmp4 == 0:
-                        pos = likepos
+                        pos = likemove
                     elif tmp4 <= 4:
                         pos = tmp4
                     elif tmp4 == 5:
@@ -1885,22 +1925,28 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                     elif tmp4 == 9:
                         pos = MISC_GetRandomFromThree(2, 3, 4)
                     elif tmp4 == 10:
-                        # Delphi bug #30 (fixed): Delphi used DAge (the lifetime limit), so the
-                        # direction never changed; the gene means "every 4 iterations of life".
-                        pos = u8(pas_mod(pas_div(Bio.LifeCount, 4), 4) + 1)  # byte in Delphi
+                        # on as it went, while the way is free; else a free place, the
+                        # favourite one first (user decision, 2026-10-16; was a new direction
+                        # every 4 iterations of life, up, down, left, right: on the spot)
+                        d = last & 0x0F
+                        if last >= 0xF0 and isFree(BioMass, GetX(x, d), GetY(y, d)):
+                            pos = d
+                        else:
+                            pos = LookForNearFree(BioMass, x, y, likemove, napr, q)
+                            look = True
                     elif tmp4 <= 14:
                         pos = LookForNearFree(BioMass, x, y, tmp4 - 10, napr, q)
                     else:
-                        pos = LookForNearFree(BioMass, x, y, likepos, napr, q)
+                        pos = LookForNearFree(BioMass, x, y, likemove, napr, q)
 
                     if pos > 0:
+                        # paid now; if the move fails, 3/4 comes back in LifeMove: the push
+                        # costs 1/4 (user decision, 2026-10-16; before, all of it). MoveDiscount
+                        # is the whole discount, Delphi took it twice (2026-09-30).
                         Bio.NextMovie = pos
-                        if not (DNA_HaveAdultModule(Bio, 41) and Mature):
-                            # MoveDiscount is the whole discount, Delphi took it twice
-                            # (user decision, 2026-09-30)
-                            if MoveDiscount < P.BIOMoveEn:
-                                Bio.Energy = Bio.Energy - P.BIOMoveEn + MoveDiscount
-                        if (not FreeSensors) and tmp4 > 10:
+                        Bio.Energy = Bio.Energy - cost
+                        Bio.MoveCost = cost
+                        if (not FreeSensors) and look:
                             Bio.Energy = Bio.Energy - 3
 
             # --- communication ---
@@ -1927,7 +1973,7 @@ def Iteration(BioMass, EnvO, EnvCO, EnvBI, envp, x1, y1, x2, y2, turn, napr, q):
                             and Bio.Mass > P.BIOMatureAge * 2):
                         Bio.Mass -= 1
                         Bio.Life -= 1
-                        Bio.Energy = Bio.Energy + pas_div(P.BIOEX, 3)
+                        Bio.Energy = Bio.Energy + OWN_MASS_ENERGY
                         EnvBI[x, y] += 1
                 elif 4 <= e12 <= 6:  # energy for health
                     if _emergency_condition(e12 - 4, Sensor, Memory, MsgRcvd, Bio.DNA[10], Bio.DNA[11]):
@@ -2081,18 +2127,33 @@ def LifeMove(BioMass, envp, x1, y1, x2, y2, turn_m):
             pos = np.int64(BioMass[i, z].NextMovie)
             if P.Gravity > 0 and pas_random(P.Gravity) == 0:
                 pos = 2
+            moved = False
             if pos > 0:
                 y = GetY(z, pos)
                 x = GetX(i, pos)
                 if y > 0 and BioMass[x, y].free and not FLAGS_GetIsNew(BioMass[x, y]):
+                    moved = True
                     BioMass[x, y] = BioMass[i, z]
                     BioMass[x, y].NextMovie = BioMass[x, y].NextMovie | 0xF0  # moved
+                    # MoveCost stays what the move took, for the Move price graph, until
+                    # the cell's next turn (2026-10-17)
                     S = BioMass[i, z]
                     FLAGS_SetFree(S, True)
                     FLAGS_SetMemory(S, False)
                     FLAGS_SetIsNew(S, False)
+                    # nothing of the cell stays behind (2026-10-16: its attack flag did)
+                    FLAGS_SetAttack(S, False)
+                    S.Actions = 0
                     S.Energy = 0
                     S.Mass = 0
                     S.Life = 0
                     S.Messages = 0
                     S.NextMovie = 0
+                    S.MoveCost = 0
+            # a move that did not happen (the place taken, the world's edge): 3/4 of its
+            # price comes back, the push costs 1/4 (user decision, 2026-10-16)
+            if not moved:
+                B = BioMass[i, z]
+                if B.MoveCost > 0:
+                    _give_energy(P, B, np.int64(B.MoveCost) - pas_div(np.int64(B.MoveCost), 4))
+                    B.MoveCost = 0

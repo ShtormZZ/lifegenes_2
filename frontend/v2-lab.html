@@ -94,7 +94,13 @@
       ['CO eater', { food: 0 }], ['O eater', { food: 1 }], ['BIOD eater', { food: 2 }],
       ['predator', { food: 3 }], ['parasite', { food: 4 }], ['BIOD→O', { food: 5 }],
       ['small predator', { food: 6 }], ['virus', { food: 2, flags: F.MATURE | F.VIRUS }],
-      ['doomsday virus', { food: 7, flags: F.MATURE | F.VIRUS }],
+      ['doomsday virus', { food: 13, flags: F.MATURE | F.VIRUS }],
+      // omnivores, main / extra food (2026-10-17): 7 CO / BIOD->O, 8 O / BIOD->CO,
+      // 9 BIOD->CO / BIOD->O, 10 BIOD->O / BIOD->CO, 11 BIOD->CO / O, 12 BIOD->O / CO
+      ['omnivore 7', { food: 7, mass: 10 }], ['omnivore 8', { food: 8, mass: 10 }],
+      ['omnivore 9', { food: 9, mass: 10 }], ['omnivore 10', { food: 10, mass: 10 }],
+      ['omnivore 11', { food: 11, mass: 10 }], ['omnivore 12', { food: 12, mass: 10 }],
+      ['omnivore, mass 2', { food: 7, mass: 2, flags: 0 }], ['omnivore, energy 20', { food: 8, mass: 10, energy: 20 }],
       // mass
       ['mass 1', { mass: 1, flags: 0 }], ['mass 2', { mass: 2, flags: 0 }], ['mass 4', { mass: 4, flags: 0 }],
       ['mass 6', { mass: 6 }], ['mass 8', { mass: 8 }], ['mass 10', { mass: 10 }],

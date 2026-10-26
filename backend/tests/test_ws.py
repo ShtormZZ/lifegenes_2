@@ -130,7 +130,8 @@ def test_view_change_and_flow_control(client):
         s.send_json({"type": "ack", "kind": "world"})
         header, data = wait_for(s, picture_of("world"))
         assert header == {"kind": "world", "mode": 1, "fmt": "webp", "count": 1,
-                          "its": header["its"], "t": header["t"]} and data[8:12] == b"WEBP"
+                          "its": header["its"], "t": header["t"], "quality": "medium"}
+        assert data[8:12] == b"WEBP"
         assert abs(header["t"] - time.time() * 1000) < 10000    # the server's clock, ms
     finally:
         ws.close()
@@ -190,7 +191,7 @@ def test_full_screen_page_gets_no_world_picture_and_no_stats(client):
     engine = client.app.state.engine
     ws, s = connect(client, "ws-11")
     try:
-        s.send_json({"type": "interval", "ms": 50})
+        client.put("/api/refresh", json={"interval_ms": 50})
         wait_all(s, {"world": picture_of("world"), "stats": is_type("stats")})
         s.send_json({"type": "show", "world": False, "stats": False})
         s.send_json({"type": "ack", "kind": "world"})
@@ -205,7 +206,7 @@ def test_full_screen_page_gets_no_world_picture_and_no_stats(client):
             got.append(receive(s))
         assert not any(picture_of("world")(m) or is_type("stats")(m) for m in got)
         assert any(picture_of("zoom")(m) for m in got)   # the zoom goes on
-        s.send_json({"type": "interval", "ms": 10000})
+        client.put("/api/refresh", json={"interval_ms": 10000})
         s.send_json({"type": "show", "world": True, "stats": True})
         # the picture at once, not after the interval
         got = wait_all(s, {"world": picture_of("world"), "stats": is_type("stats")}, timeout=5)
@@ -213,6 +214,7 @@ def test_full_screen_page_gets_no_world_picture_and_no_stats(client):
         assert "append" in js and len(js["append"]["cells"]) >= 1   # the points it missed
         assert engine.client("ws-11").watching
     finally:
+        client.put("/api/refresh", json={"interval_ms": 500})
         ws.close()
 
 
@@ -265,10 +267,28 @@ def test_a_page_starting_in_full_screen_gets_no_world_picture(client):
         conn.close()
 
 
+def test_the_admin_sets_the_picture_quality_for_everybody(client):
+    # Quality: medium (q80) until the admin chooses another for all the pages; a change
+    # brings a picture at once, with no new iteration (user decision, 2026-10-16)
+    conn = Conn(client, "ws-17")
+    conn.send_json({"type": "hello", "restore": None})
+    try:
+        header, data = wait_for(conn, picture_of("world"))
+        assert header["quality"] == "medium" and data[12:16] == b"VP8 "
+        assert client.put("/api/quality", json={"level": "best"}).json()["quality"] == "best"
+        conn.send_json({"type": "ack", "kind": "world"})
+        header, data = wait_for(conn, picture_of("world"))
+        assert header["quality"] == "best" and data[12:16] == b"VP8L"   # lossless
+        assert client.put("/api/quality", json={"level": "ultra"}).status_code == 422
+    finally:
+        client.put("/api/quality", json={"level": "medium"})
+        conn.close()
+
+
 def test_hidden_page_gets_no_pictures(client):
     ws, s = connect(client, "ws-3")
     try:
-        s.send_json({"type": "interval", "ms": 50})
+        client.put("/api/refresh", json={"interval_ms": 50})
         wait_for(s, is_picture)
         s.send_json({"type": "visible", "on": False})
         s.send_json({"type": "ack", "kind": "world"})
@@ -282,6 +302,7 @@ def test_hidden_page_gets_no_pictures(client):
         s.send_json({"type": "visible", "on": True})
         wait_for(s, is_picture)
     finally:
+        client.put("/api/refresh", json={"interval_ms": 500})
         ws.close()
 
 
@@ -391,15 +412,20 @@ def test_restore_brings_back_a_forgotten_view(client):
         ws.close()
 
 
-def test_sync_sends_every_iteration_and_ends_with_the_page(client):
+def test_the_admin_sets_refresh_and_sync_for_every_page(client):
+    # Refresh is the admin's for every page, SYNC too, and stays when the page that set it
+    # goes (user decision, 2026-10-17; each page had its own before)
     engine = client.app.state.engine
-    cid = "ws-sync"
-    headers = {"X-Client-Id": cid}
-    assert client.put("/api/sync", json={"fps": 5}, headers=headers).status_code == 422
-    ws, s = connect(client, cid)
+    assert client.put("/api/refresh", json={"sync": 5}).status_code == 422
+    assert client.put("/api/refresh", json={"interval_ms": 20}).status_code == 422
+    st = client.put("/api/refresh", json={"interval_ms": 250}).json()
+    assert (st["interval"], st["sync"]) == (250, 0)
+    ws, s = connect(client, "ws-sync")
     try:
-        wait_for(s, picture_of("zoom"))
-        assert client.put("/api/sync", json={"fps": 8}, headers=headers).json()["sync"] == 8
+        # the pages see it (the first status may be from before)
+        wait_all(s, {"status": lambda m: is_type("status")(m) and (m.get("interval"), m.get("sync")) == (250, 0),
+                     "zoom": picture_of("zoom")})
+        assert client.put("/api/refresh", json={"sync": 8}).json()["sync"] == 8
         client.post("/api/control/start")
         # no acks: the packets of the iterations still come, every one, in order
         got = [wait_for(s, picture_of("zoom", fmt="cells"))[0] for _ in range(6)]
@@ -409,7 +435,10 @@ def test_sync_sends_every_iteration_and_ends_with_the_page(client):
         assert all(b["at"] > a["at"] for a, b in zip(got[1:], got[2:]))
     finally:
         ws.close()
-    assert wait_for_engine(lambda: engine.sync_fps == 0 and engine.client(cid).sync == 0)
+    time.sleep(0.3)
+    assert engine.sync_fps == 8                       # SYNC stays until the admin ends it
+    st = client.put("/api/refresh", json={"interval_ms": 500, "sync": 0}).json()
+    assert (st["interval"], st["sync"]) == (500, 0)
 
 
 def wait_for_engine(cond, timeout=5):

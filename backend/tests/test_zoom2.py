@@ -89,7 +89,7 @@ def test_sensors_count_the_enabled_ones(w):
 
 def test_doomsday_food_is_capped(w):
     put(w, XW + 1, YW + 1, dna={2: 99})
-    assert packet(w)[1, 1]["food"] == 7
+    assert packet(w)[1, 1]["food"] == 13            # 7 until 2026-10-17: now an omnivore
 
 
 def test_events(w):

@@ -27,6 +27,9 @@ def test_info(client):
     assert data["picture"] == {"width": 729, "height": 422}
     assert "LifeGenes" in data["about"]
     assert data["version"] == __version__ and data["about"].endswith(f"Web port {__version__}")
+    # the zoom colours: 14 food colours (13: Doomsday), the omnivores' main and extra food
+    assert len(data["colors"]["food"]) == 14
+    assert data["colors"]["omni"] == [[0, 5], [1, 2], [2, 5], [5, 2], [2, 1], [5, 0]]
 
 
 def test_changelog_matches_version():
@@ -44,7 +47,7 @@ def test_dna_stats(client):
     assert sum(r["n"] for r in food["values"]) == d["summary"]["cells"]
     d = client.get("/api/dna-stats?food=1&stage=adult").json()
     assert d["summary"]["adult"] in (0, 1) and (d["food"], d["stage"]) == ("1", "adult")
-    assert client.get("/api/dna-stats?food=9").status_code == 422
+    assert client.get("/api/dna-stats?food=13").status_code == 422     # 7..12: omnivores
     assert client.get("/api/dna-stats?stage=old").status_code == 422
 
 
@@ -137,7 +140,10 @@ def test_changing_the_world_needs_admin(client):
     assert anon.post("/api/control/step").status_code == 401
     assert anon.put("/api/autorestart", json={"on": False}).status_code == 401
     assert anon.put("/api/settings", json={"BIOMoveEn": 33}).status_code == 401
-    assert anon.put("/api/sync", json={"fps": 4}).status_code == 401
+    assert anon.put("/api/refresh", json={"sync": 4}).status_code == 401
+    assert anon.put("/api/refresh", json={"interval_ms": 100}).status_code == 401
+    assert anon.get("/api/dna-stats").status_code == 401        # the admin's (2026-10-17)
+    assert anon.put("/api/quality", json={"level": "best"}).status_code == 401
     anon.cookies.set(auth.COOKIE, "9999999999.forged")
     assert anon.post("/api/control/step").status_code == 401
     # watching is for everybody

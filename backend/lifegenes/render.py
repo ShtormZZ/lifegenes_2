@@ -3,13 +3,14 @@
 Delphi: Unit1.pas (Visualize, VisualizeSmall, VisualizeZoom, VisualizeZoomMove) and
 LifeGlobals.pas (Vis_DrawCell_Mov). Delphi draws into Image1's bitmap, which keeps its
 content between calls: the world view fades old pixels to 80% before drawing cells (trails),
-and the zoom frames blend with the previous picture.
+and the zoom frames blend with the previous picture. The world view here has no trails
+(2026-10-16): each picture shows one iteration.
 
 The world is shared by all clients, the view is not: every client has its own `View`
 (mode, zoom window, selected cell). The world view pictures are the same for everybody,
 so all 8 modes are drawn at once (`VisualizeAll`) in a background thread from a snapshot
-of the world (`ExtractSnapshot`, see frames.py). They are drawn one pixel per cell, where
-the trails live, x-major like the world (shape [EnvX, EnvY, 3]: written in the order the
+of the world (`ExtractSnapshot`, see frames.py). They are drawn one pixel per cell,
+x-major like the world (shape [EnvX, EnvY, 3]: written in the order the
 snapshot is read, see VisualizeAll); the served picture averages each SCALE x SCALE block
 (`Downsample`, which also turns it into rows). Each client marks its selected cell over it.
 
@@ -30,8 +31,8 @@ from PIL import Image
 
 from .constants import (BIOCOLOR_B, BIOCOLOR_BS1, BIOCOLOR_BS2, BIOCOLOR_G, BIOCOLOR_GS1,
                         BIOCOLOR_GS2, BIOCOLOR_R, BIOCOLOR_RS1, BIOCOLOR_RS2, BIRTHCOLOR_B,
-                        BIRTHCOLOR_G, BIRTHCOLOR_R, CENTR, MODCOLOR_B, MODCOLOR_G, MODCOLOR_R,
-                        EnvX, EnvY)
+                        BIRTHCOLOR_G, BIRTHCOLOR_R, CENTR, FOOD_VIRUS, MODCOLOR_B, MODCOLOR_G,
+                        MODCOLOR_R, OMNI_LAST, EnvX, EnvY)
 from .helpers import (BIO_LifeIsLow, DecodedColor, FLAGS_GetAttack, FLAGS_GetIsNew,
                       FLAGS_GetMature, FLAGS_GetMemory, GetActionPixIn1, GetActionPixIn2,
                       GetActionPixIn3, GetActionPixIn4, GetActionPixOut)
@@ -272,7 +273,7 @@ def Vis_DrawCell_Mov(B, ConstDNAAge, rng, cell):
         cy = CENTR + dy
 
         # base colours
-        f = B.DNA[2] if B.DNA[2] < 99 else 7
+        f = B.DNA[2] if B.DNA[2] <= OMNI_LAST else FOOD_VIRUS
         mcol = _c(BIOCOLOR_R[f], BIOCOLOR_G[f], BIOCOLOR_B[f])
         shded = _c(BIOCOLOR_RS1[f], BIOCOLOR_GS1[f], BIOCOLOR_BS1[f])
         glow = _c(BIOCOLOR_RS2[f], BIOCOLOR_GS2[f], BIOCOLOR_BS2[f])
@@ -530,8 +531,8 @@ def Vis_DrawCell_Mov(B, ConstDNAAge, rng, cell):
         cx = CENTR + _vis_random(rng, 3) - 1
         cy = CENTR + _vis_random(rng, 3) - 1
         # Delphi bug #22 (fixed): BIOCOLOR_*[DNA[2]] read past the [0..7] tables for
-        # Doomsday viruses (DNA[2] = 99); the last colour is used, as elsewhere.
-        f = B.DNA[2] if B.DNA[2] < 7 else 7
+        # Doomsday viruses (DNA[2] = 99); their colour is used, as elsewhere.
+        f = B.DNA[2] if B.DNA[2] <= OMNI_LAST else FOOD_VIRUS
         a = B.Actions
         if a == 50:  # division
             mcol = _c(BIOCOLOR_R[f] // 2, BIOCOLOR_G[f] // 2, BIOCOLOR_B[f] // 2)
@@ -700,14 +701,6 @@ def _rel_byte(v, vmax):
 
 
 @njit(inline="always", **_JIT)
-def _fade(old, bg):
-    """A trail pixel channel one step closer to the background: 80 % of the difference
-    stays (Delphi: 80 % of the old pixel, fading to black). Truncated toward 0, so it
-    reaches the background."""
-    return bg + pas_div(80 * (np.int64(old) - bg), 100)
-
-
-@njit(inline="always", **_JIT)
 def _lift(R, G, Bl):
     """A cell colour scaled up, hue kept, until its brightest channel is at least
     CELL_MIN_BRIGHT: above the background."""
@@ -794,16 +787,17 @@ def _small_px(pic, snap, i, j, subtype, EvolutionMax, norm, er, eg, eb, bgr, bgg
         pic[x, y, 1] = eg
         pic[x, y, 2] = eb
         return
-    # blur: what was drawn before fades to the background
-    pic[x, y, 0] = _fade(pic[x, y, 0], bgr)
-    pic[x, y, 1] = _fade(pic[x, y, 1], bgg)
-    pic[x, y, 2] = _fade(pic[x, y, 2], bgb)
+    # the background, then the cell: no fading trail of what was here before
+    # (user decision, 2026-10-16; was 80 % of it kept per picture, as in Delphi)
+    pic[x, y, 0] = bgr
+    pic[x, y, 1] = bgg
+    pic[x, y, 2] = bgb
     if not B.free:
         R = 0
         G = 0
         Bl = 0
         if subtype == 1:  # food type + mass
-            f = B.Food if B.Food < 7 else 7
+            f = B.Food if B.Food <= OMNI_LAST else FOOD_VIRUS
             R = np.int64(BIOCOLOR_R[f])
             G = np.int64(BIOCOLOR_G[f])
             Bl = np.int64(BIOCOLOR_B[f])
@@ -1410,20 +1404,31 @@ def to_png(img):
     return buf.getvalue()
 
 
-# Method 4 (of 0..6) is the effort, not the quality: at q80 the picture looks as at method 0
-# and is ~16 % smaller, ~50 ms instead of ~13 ms to encode, once per version and view for
-# all clients. q60 made it visibly worse (user decision, 2026-10-07).
-WEBP_QUALITY = 80
-WEBP_METHOD = 4
+# The picture qualities a page can choose (Quality, user decision, 2026-10-16), each
+# encoded once per version and view for all the pages that chose it. Sizes and times of a
+# world picture at 1500 iterations (~200 000 cells):
+# - medium: q80, ~45-60 KB. Method 4 (of 0..6) is the effort, not the quality: at q80 the
+#   picture looks as at method 0 and is ~16 % smaller, ~50 ms instead of ~13 ms to encode.
+#   q60 made it visibly worse (user decision, 2026-10-07).
+# - high: q95, ~85-110 KB, ~50 ms. Sharper, but lossy WebP keeps the colour at half the
+#   resolution (4:2:0) at any quality: the colours of single cells blur together.
+# - best: lossless, ~350-400 KB, ~55 ms: exact colours. Method 1 is ~12 % smaller than 0
+#   (~13 ms); more effort saves another 2-4 % for twice the time.
+WEBP_LEVELS = {
+    "medium": dict(quality=80, method=4),
+    "high": dict(quality=95, method=4),
+    "best": dict(lossless=True, quality=0, method=1),
+}
+DEFAULT_QUALITY = "medium"
 
 
-def to_webp(img):
-    """Lossy WebP of an RGB image (a series stacked vertically): a third to a sixth of the
-    PNG, for the pictures sent to clients."""
+def to_webp(img, quality=DEFAULT_QUALITY):
+    """WebP of an RGB image (a series stacked vertically) at `quality` (WEBP_LEVELS): lossy
+    a sixth to a twelfth of the PNG, lossless ~0.8 of it, for the pictures sent to clients."""
     if img.ndim == 4:
         img = img.reshape(-1, img.shape[2], 3)
     buf = io.BytesIO()
-    Image.fromarray(img, "RGB").save(buf, format="WEBP", quality=WEBP_QUALITY, method=WEBP_METHOD)
+    Image.fromarray(img, "RGB").save(buf, format="WEBP", **WEBP_LEVELS[quality])
     return buf.getvalue()
 
 

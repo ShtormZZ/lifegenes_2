@@ -18,7 +18,9 @@ Server -> page:
 - text {"type": "pong", "id", "t"}: the answer to a ping, `t` the server's clock (ms
   since the epoch) when it went;
 - binary: a picture. uint32 LE length of a JSON header ({kind, mode, fmt, count, its, t};
-  `t`: the server's clock when it went, as in pong), the header, then the image bytes. `kind` is "world" (the world picture) or "zoom" (the
+  `t`: the server's clock when it went, as in pong; the world picture also `quality`,
+  the admin's choice for all: engine.set_quality),
+  the header, then the image bytes. `kind` is "world" (the world picture) or "zoom" (the
   zoom window: v1, `count` animation frames stacked vertically; v2, fmt "cells": the cell
   records of zoom2.CELL_DTYPE, `w` x `h` with the border, header {x0, y0, w, h, stride,
   sun, at}; `sun`: the light of each row, `h` values; `at`: the server's clock when the
@@ -27,8 +29,7 @@ Server -> page:
 Messages are compressed when the browser agrees (permessage-deflate, on by default in
 uvicorn): the zoom's cell records shrink several times, the pictures (WebP) hardly.
 
-Page -> server (JSON): hello {restore, show}, ack {kind} (picture drawn), interval {ms},
-visible {on}, show {world, stats, graphs} (each optional: what the page shows now; all
+Page -> server (JSON): hello {restore, show}, ack {kind} (picture drawn), visible {on}, show {world, stats, graphs} (each optional: what the page shows now; all
 until it says otherwise; full screen zoom hides the world and the stats, the folded Graphs
 list the graphs (user decision, 2026-10-16)), stats_full (the page could not add the new
 points: send it everything again), view {view_type, subtype}, click {x, y, button} (on the
@@ -37,7 +38,7 @@ zoom_click {x, y}, inspect {on}, deselect, ping {id} (the admin's Performance ca
 the response time; the pong waits behind whatever is being sent, as any answer would).
 
 Flow control, for each kind of picture: one in flight. The next one goes after the ack,
-no sooner than the client's interval, and it is always the newest: versions in between
+no sooner than the Refresh interval (engine.frame_interval_ms), and it is always the newest: versions in between
 are skipped, so a slow client gets fewer pictures and delays nobody. Pictures are drawn
 and encoded in worker threads, one task per kind, so a zoom series does not hold up the
 world picture; one loop sends everything. JSON messages are coalesced the same way
@@ -47,10 +48,11 @@ that shows them: hidden, they cost ~200 KB/s for nothing (2026-10-07), and nobod
 watching the world spares the drawing (engine.set_watching). Everything that takes the
 simulation lock runs in worker threads, so the event loop never waits for an iteration.
 
-SYNC (an admin's page, PUT /api/sync; engine.set_sync): while the world runs, the zoom
-packets are the ones the engine made after each iteration, all of them in order, sent as
-they come without waiting for acks; the usual ones only while it stands. The page's SYNC
-ends when it disconnects.
+Refresh (the admin's choice for every page, PUT /api/refresh; engine.set_refresh): the
+time between pictures, or SYNC: while the world runs, the zoom packets are the ones the
+engine made after each iteration, all of them in order, sent as they come without waiting
+for acks; the usual ones only while it stands. The pages only show it (2026-10-17; each
+page chose its own interval, and an admin's page its own SYNC, before).
 """
 import asyncio
 import json
@@ -66,9 +68,6 @@ from .render import ZOOM, ZOOM_COLS, ZOOM_ROWS, PicH, PicW
 log = logging.getLogger(__name__)
 
 TICK_S = 0.25                 # status, messages and the selected cell
-DEFAULT_INTERVAL_S = 0.5      # between pictures, until the page says otherwise
-MIN_INTERVAL_S = 0.05
-MAX_INTERVAL_S = 10.0
 ACK_TIMEOUT_S = 5.0           # a picture never acknowledged no longer blocks the next
 HELLO_TIMEOUT_S = 5.0
 KINDS = ("world", "zoom")
@@ -105,7 +104,6 @@ class Session:
         self.show_world = True        # the page shows the world picture
         self.show_stats = True        # ... and Global Info
         self.show_graphs = True       # ... with its graphs
-        self.interval = DEFAULT_INTERVAL_S
         self.streams = {k: Stream(k) for k in KINDS}
         self.out = {}                 # "status" / "me" -> text waiting to be sent
         self.stats_out = None         # (text, first history version) waiting to be sent
@@ -222,7 +220,7 @@ class Session:
     def _schedule(self, s):
         """Start making the next picture of stream `s` if it is due. Returns the seconds
         until it may be, or None to wait for a change."""
-        if s.kind == "zoom" and self.client.sync and self.engine.running:
+        if s.kind == "zoom" and self.engine.sync_fps and self.engine.running:
             return None                       # SYNC: the iterations' own packets (_send_sync)
         now = time.monotonic()
         if not s.acked:
@@ -231,17 +229,18 @@ class Session:
             s.acked = True
         if not (self.shows(s.kind) and self.engine.ready) or s.task is not None or s.ready is not None:
             return None
-        delay = s.sent_at + self.interval - now
+        delay = s.sent_at + self.engine.frame_interval_ms / 1000 - now
         if delay > 0:
             return delay
-        key = self.engine.frame_key(self.cid, s.kind)
+        key = self.engine.frame_key(self.cid, s.kind, self.engine.quality)
         if key is not None and key != s.last_key:
             s.task = asyncio.create_task(self._make(s))
         return None
 
     async def _make(self, s):
         try:
-            packet = await asyncio.to_thread(self.engine.frame_packet, self.cid, s.kind)
+            packet = await asyncio.to_thread(self.engine.frame_packet, self.cid, s.kind,
+                                             quality=self.engine.quality)
             if packet is not None and packet[0] != s.last_key:
                 s.last_key = packet[0]
                 s.ready = packet
@@ -261,9 +260,6 @@ class Session:
             if s is None:
                 raise ValueError(f"no picture kind {msg.get('kind')}")
             s.acked = True
-            self.wake.set()
-        elif kind == "interval":
-            self.interval = min(max(float(msg["ms"]) / 1000, MIN_INTERVAL_S), MAX_INTERVAL_S)
             self.wake.set()
         elif kind == "visible":
             self.visible = bool(msg["on"])
@@ -344,7 +340,7 @@ class Session:
             self.client.connections -= 1
             self.client.watching = False
             if not self.client.connections:
-                self.engine.set_sync(self.cid, 0)     # SYNC ends with its page
+                self.client.sync_packets.clear()      # nobody to play them
             for s in self.streams.values():
                 if s.task is not None:
                     s.task.cancel()

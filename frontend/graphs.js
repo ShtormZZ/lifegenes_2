@@ -7,9 +7,10 @@
 
 const rgb = (r, g, b) => `rgb(${r}, ${g}, ${b})`;
 
-// BIOCOLOR_R/G/B from Globals.pas, indexed by food type.
+// BIOCOLOR_R/G/B from Globals.pas, indexed by food type; the omnivores 7..12 (2026-10-17).
 const BIOCOLOR = [
   [20, 200, 20], [180, 200, 20], [20, 160, 250], [220, 20, 20], [150, 20, 20], [160, 30, 250], [220, 90, 20],
+  [20, 200, 80], [120, 200, 20], [20, 83, 250], [233, 30, 250], [20, 237, 250], [87, 30, 250],
 ];
 const bio = (k) => rgb(...BIOCOLOR[k]);
 
@@ -34,7 +35,31 @@ export const GRAPHS = [
   { id: 'cruelty', title: 'World cruelty', color: rgb(200, 80, 80), fmt: num },
   { id: 'rescued', title: 'Rescued attacks', color: rgb(150, 170, 200), fmt: num },
   { id: 'sensors', title: 'Sensor usage index', color: rgb(200, 200, 240), fmt: num },
-  { id: 'movement', title: 'Cells perform movement', color: rgb(230, 230, 0), fmt: pct },
+  {
+    // the moves made and the moves that failed, in % of the cells (2026-10-16)
+    id: 'movement', title: 'Movement', fmt: pct,
+    lines: [
+      { id: 'movement', label: 'Moved', color: rgb(230, 230, 0) },
+      { id: 'move_blocked', label: 'Blocked', color: rgb(230, 120, 60) },
+    ],
+  },
+  {
+    // the moves made: the price before the discounts (by the movers' Mass) and what they
+    // paid (2026-10-17)
+    id: 'move-price', title: 'Move price', fmt: num,
+    lines: [
+      { id: 'move_price', label: 'Price', color: rgb(230, 230, 0) },
+      { id: 'move_paid', label: 'Paid', color: rgb(120, 200, 255) },
+    ],
+  },
+  {
+    // the cells that sent a message in the iteration, and those that received one (2026-10-17)
+    id: 'messages', title: 'Messages', fmt: pct,
+    lines: [
+      { id: 'msg_sent', label: 'Sent', color: rgb(255, 255, 255) },
+      { id: 'msg_rcvd', label: 'Received', color: rgb(170, 140, 255) },
+    ],
+  },
   { id: 'energy', title: 'Average Energy', color: rgb(255, 150, 40), fmt: num },
   { id: 'energy_mass', title: 'Average Energy per 1 Mass', color: rgb(255, 200, 120), fmt: num },
   { id: 'mass_avg', title: 'Average Mass', color: rgb(200, 140, 255), fmt: num },
@@ -57,13 +82,15 @@ export const GRAPHS = [
   },
   {
     id: 'food', title: 'Food type', stacked: 'food',
-    // ShowGraphBio order: food 0, 1, 2, 5, 3, 4, 6.
+    // ShowGraphBio order: food 0, 1, 2, 5, 3, 4, 6; the omnivores (7..12) together after
+    // the plants (column 7, 2026-10-17).
     // Delphi bug #17 (fixed): the legend there swapped BIOD->CO (food 2) and BIOD->O (food 5).
     layers: [
       { col: 0, label: 'CO→O', color: bio(0) },
       { col: 1, label: 'O→CO', color: bio(1) },
       { col: 2, label: 'BIOD→CO', color: bio(2) },
       { col: 5, label: 'BIOD→O', color: bio(5) },
+      { col: 7, label: 'Omnivores', color: rgb(205, 185, 140) },
       { col: 3, label: 'Predator', color: bio(3) },
       { col: 4, label: 'Parasite', color: bio(4) },
       { col: 6, label: 'Small predator', color: bio(6) },
@@ -76,6 +103,26 @@ export const GRAPHS = [
       { col: 3, label: 'Predator', color: rgb(230, 30, 30) },
       { col: 4, label: 'Parasite', color: rgb(140, 20, 40) },
       { col: 6, label: 'Small predator', color: rgb(220, 130, 10) },
+    ],
+  },
+  {
+    // the omnivore types 7..12: main / extra food (user decision, 2026-10-17)
+    id: 'omni-types', title: 'Omnivore types', stacked: 'omni', normalize: true,
+    layers: [
+      { col: 0, label: 'CO→O / BIOD→O', color: bio(7) },
+      { col: 1, label: 'O→CO / BIOD→CO', color: bio(8) },
+      { col: 2, label: 'BIOD→CO / BIOD→O', color: bio(9) },
+      { col: 3, label: 'BIOD→O / BIOD→CO', color: bio(10) },
+      { col: 4, label: 'BIOD→CO / O→CO', color: bio(11) },
+      { col: 5, label: 'BIOD→O / CO→O', color: bio(12) },
+    ],
+  },
+  {
+    // the omnivores on their main food and on their extra food (Memory set), 2026-10-17
+    id: 'omni-food', title: 'Omnivore food', stacked: 'omnifood', normalize: true,
+    layers: [
+      { col: 0, label: 'Main', color: rgb(90, 190, 120) },
+      { col: 1, label: 'Extra', color: rgb(230, 150, 60) },
     ],
   },
   {

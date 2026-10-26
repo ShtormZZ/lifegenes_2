@@ -3,19 +3,25 @@ Delphi). A static snapshot on request (/api/dna-stats, page /dna.html).
 
 For every gene value: how many cells have it (a cell carrying a module in both genes of a
 pair, or a sensor code in two slots, counts once) and the mean energy, mass, age and the
-share of adults among them. Genes that pack two fields in a byte (16..19) are split into
+share of adults among them. Genes that pack two fields in a byte (7, 16..19) are split into
 their 4-bit halves; the decision bytes (10, 11) are shown bit by bit; the group ID (1) as
 the families it forms.
 """
 import numpy as np
 
 from .cellinfo import (DNA_NAMES, _CHEMICAL, _CHILD, _DIRECTION, _MOVE_TO, _REPRODUCTION,
-                       GetSensorInfo, GetTxt, _adult_module_text, _alltime_module_text)
-from .constants import DNAVar
+                       GetSensorInfo, GetTxt, _adult_module_text, _alltime_module_text,
+                       direction_halves)
+from .constants import FOOD_VIRUS, DNAVar
 from .state import BIO_DTYPE
 
 FOOD_NAMES = {0: "CO", 1: "O", 2: "BIOD -> CO", 3: "Predator", 4: "Parasite",
-              5: "BIOD -> O", 6: "Small predator", 99: "Super virus"}
+              5: "BIOD -> O", 6: "Small predator",
+              # omnivores: main / extra food (2026-10-17)
+              7: "Omnivore CO / BIOD -> O", 8: "Omnivore O / BIOD -> CO",
+              9: "Omnivore BIOD -> CO / O", 10: "Omnivore BIOD -> O / CO",
+              11: "Omnivore BIOD / O -> CO", 12: "Omnivore BIOD / CO -> O",
+              99: "Super virus"}
 STAGES = ("all", "young", "adult")
 MATURE = 2                                     # BioFlags bit (FLAGS_GetMature)
 
@@ -89,7 +95,8 @@ def value_label(n, v, P):
     if n == 6:
         return _CHEMICAL.get(v, "")
     if n == 7:
-        return _DIRECTION.get(v, "")
+        goes, picks = direction_halves(v)
+        return f"Goes: {goes}; picks: {picks}"
     if n == 13:
         return _CHILD.get(v, "")
     text = GetTxt(_template(P, n, v), P, n)
@@ -150,8 +157,8 @@ def compute(snap, food="all", stage="all", top_sensors=40):
     def gene_chart(n, title=None, note=""):
         size = int(DNAVar[n]) + 1
         codes = np.minimum(dna[:, n], size - 1) if n != 2 else _food_code(dna[:, 2])
-        rows = _rows(codes, w, size if n != 2 else 8)
-        labels = (lambda v: FOOD_NAMES[99 if v == 7 else v]) if n == 2 else (lambda v: value_label(n, v, P))
+        rows = _rows(codes, w, size if n != 2 else FOOD_VIRUS + 1)
+        labels = (lambda v: FOOD_NAMES[99 if v == FOOD_VIRUS else v]) if n == 2 else (lambda v: value_label(n, v, P))
         charts.append({"id": f"g{n}", "genes": [n], "title": title or DNA_NAMES[n], "note": note,
                        "values": _values(rows, labels, total)})
 
@@ -179,7 +186,8 @@ def compute(snap, food="all", stage="all", top_sensors=40):
     gene_chart(4)
     gene_chart(5, note="Minimum temperature the cell stands without shock (before modules)")
     gene_chart(6)
-    gene_chart(7)
+    nibble_chart(7, True, "Favorite direction: where it goes", lambda c: _DIRECTION[c])
+    nibble_chart(7, False, "Favorite direction: whom it picks", lambda c: _DIRECTION[c])
     pair_chart("g8_9", (8, 9), "All-time modules",
                "Genes 8 and 9 together: share of cells carrying the module")
     gene_chart(12)
@@ -254,5 +262,5 @@ def compute(snap, food="all", stage="all", top_sensors=40):
 
 
 def _food_code(f):
-    """Food type as a chart index: 0..6, 7 for the Super virus (99)."""
-    return np.where(f == 99, 7, np.minimum(f, 7))
+    """Food type as a chart index: 0..12, 13 for the Super virus (99)."""
+    return np.where(f == 99, FOOD_VIRUS, np.minimum(f, FOOD_VIRUS))

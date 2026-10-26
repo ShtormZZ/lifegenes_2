@@ -27,14 +27,35 @@ def test_schema_fields_map_to_envp():
 
 
 def test_defaults_read_back():
-    v = read_settings(envp_defaults())
-    assert v["StartCO"] == 30 and v["Diff"] == 0.03 and v["BIOBirthEnergy"] == 250
-    assert v["isDiffusion"] is True and v["DiffON_2"] is True and v["Gravity"] is False
-    assert v["BIOTempPenalty"] == 1 and v["DNAFoodTypeOn_3"] is True
-    # a harsher world than Delphi's FormShow (user decisions, 2026-09-26 and 2026-09-29)
-    assert (v["Temp_Down"], v["Sun_Down"]) == (10, 0)
-    assert v["BIOVirusVictimLifeDec"] == 3                # 2 from 2026-09-29 to 2026-10-15
-    assert v["isSeason"] is True and (v["SeasonTemp"], v["SeasonSun"], v["SeasonIts"]) == (2, 2, 2000)
+    # the form shows the defaults as set_default_params sets them; their values change
+    # often and are not pinned here (user decision, 2026-10-17)
+    envp = envp_defaults()
+    P = envp[0]
+    v = read_settings(envp)
+    for key in ("StartCO", "BIOBirthEnergy", "BIOTempPenalty", "Temp_Down", "BIOMoveEn",
+                "BIOMoveEnForMass", "BIOVirusVictimLifeDec"):
+        assert v[key] == P[key], key
+    assert v["Diff"] == pytest.approx(float(P["Diff"]))
+    assert v["isDiffusion"] is bool(P["isDiffusion"]) and v["DiffON_2"] is bool(P["DiffON"][2])
+    assert v["Gravity"] is bool(P["Gravity"] > 0) and v["DNAFoodTypeOn_3"] is bool(P["DNAFoodTypeOn"][3])
+
+
+def test_move_price_per_mass_is_a_setting():
+    f = FIELDS["BIOMoveEnForMass"]
+    assert (f["type"], f["min"], f["max"]) == ("range", 0, 5)
+    envp = envp_defaults()
+    apply_settings(envp, validate({"BIOMoveEnForMass": 4}))
+    assert envp[0]["BIOMoveEnForMass"] == 4
+    with pytest.raises(ValueError):
+        validate({"BIOMoveEnForMass": 6})
+
+
+def test_predator_energy_is_gone():
+    # BIOEX: predators get a share of the victim's Energy since 0.3.11, and self-eating
+    # a fixed amount (user decision, 2026-10-16)
+    assert "BIOEX" not in FIELDS and "BIOEX" not in ENVP_DTYPE.names
+    with pytest.raises(ValueError):
+        validate({"BIOEX": 25})
 
 
 def test_apply_without_changes_keeps_the_defaults():
@@ -93,12 +114,21 @@ def test_gravity_predators_and_diffusion_switches():
     apply_settings(envp, {"Gravity": True, "DNAFoodTypeOn_3": False, "DiffON_2": False,
                           "isDiffusion": False})
     assert P["Gravity"] == 30 and not P["isDiffusion"] and list(P["DiffON"]) == [0, 1, 0, 1]
-    assert list(P["DNAFoodTypeOn"]) == [1, 1, 1, 0, 0, 1, 0]
+    assert list(P["DNAFoodTypeOn"]) == [1, 1, 1, 0, 0, 1, 0] + [1] * 6
     P["Gravity"] = 45           # an existing strength is kept while the box stays checked
     apply_settings(envp, {})
     assert P["Gravity"] == 45
     apply_settings(envp, {"Gravity": False})
     assert P["Gravity"] == 0
+
+
+def test_omnivores_switch_sets_all_six():
+    # food 7..12 (user decision, 2026-10-17)
+    envp = envp_defaults()
+    assert read_settings(envp)["DNAFoodTypeOn_7"] is True
+    apply_settings(envp, validate({"DNAFoodTypeOn_7": False}))
+    assert list(envp[0]["DNAFoodTypeOn"]) == [1] * 7 + [0] * 6
+    assert read_settings(envp)["DNAFoodTypeOn_7"] is False
 
 
 def test_enabled_by_other_fields():

@@ -31,24 +31,34 @@ LogMax = 5000
 MaxErrorFix = 1000
 
 # --- tables ---
-# Delphi: Globals.pas, [0..7]
-BIOCOLOR_R = np.array([20, 180, 20, 220, 150, 160, 220, 0], dtype=np.uint8)
-# Delphi: Globals.pas, [0..7]
-BIOCOLOR_G = np.array([200, 200, 160, 20, 20, 30, 90, 40], dtype=np.uint8)
-# Delphi: Globals.pas, [0..7]
-BIOCOLOR_B = np.array([20, 20, 250, 20, 20, 250, 20, 20], dtype=np.uint8)
-# Delphi: Globals.pas, [0..7]
-BIOCOLOR_RS1 = np.array([10, 90, 10, 110, 75, 80, 110, 0], dtype=np.uint8)
-# Delphi: Globals.pas, [0..7]
-BIOCOLOR_GS1 = np.array([100, 100, 80, 10, 10, 15, 45, 20], dtype=np.uint8)
-# Delphi: Globals.pas, [0..7]
-BIOCOLOR_BS1 = np.array([10, 10, 125, 10, 10, 125, 10, 10], dtype=np.uint8)
-# Delphi: Globals.pas, [0..7]
-BIOCOLOR_RS2 = np.array([5, 45, 5, 55, 38, 40, 55, 0], dtype=np.uint8)
-# Delphi: Globals.pas, [0..7]
-BIOCOLOR_GS2 = np.array([50, 50, 40, 5, 5, 8, 23, 10], dtype=np.uint8)
-# Delphi: Globals.pas, [0..7]
-BIOCOLOR_BS2 = np.array([5, 5, 62, 5, 5, 63, 5, 5], dtype=np.uint8)
+# Omnivores, food 7..12 (user decision, 2026-10-17): a main food and an extra one, which the
+# cell eats while its Memory flag is set, both for less Energy: the % of it they keep (of
+# all the Energy of the meal, adult module 11 too; the Mass is the same).
+#   7: CO -> O,    extra BIOD -> O    8: O -> CO,    extra BIOD -> CO
+#   9: BIOD -> CO, extra BIOD -> O   10: BIOD -> O,  extra BIOD -> CO
+#  11: BIOD -> CO, extra O -> CO     12: BIOD -> O,  extra CO -> O
+OMNI_FIRST = 7
+OMNI_LAST = 12
+OMNI_MAIN = np.array([0, 1, 2, 5, 2, 5], dtype=np.int64)       # food 7..12
+OMNI_EXTRA = np.array([5, 2, 5, 2, 1, 0], dtype=np.int64)
+OMNI_MAIN_PCT = 75
+OMNI_EXTRA_PCT = np.array([50, 50, 75, 75, 50, 50], dtype=np.int64)
+# The colour index of a Doomsday virus (DNA[2] = 99) in the BIOCOLOR tables (Delphi: 7).
+FOOD_VIRUS = 13
+
+# Delphi: Globals.pas, [0..6]; then the omnivores (7..12, 2026-10-17: the colour of the
+# main food, its hue turned by 20 degrees, the other way for 11 and 12) and the Doomsday
+# virus, Delphi's 7, at 13
+BIOCOLOR_R = np.array([20, 180, 20, 220, 150, 160, 220, 20, 120, 20, 233, 20, 87, 0], dtype=np.uint8)
+BIOCOLOR_G = np.array([200, 200, 160, 20, 20, 30, 90, 200, 200, 83, 30, 237, 30, 40], dtype=np.uint8)
+BIOCOLOR_B = np.array([20, 20, 250, 20, 20, 250, 20, 80, 20, 250, 250, 250, 250, 20], dtype=np.uint8)
+# the shades: Delphi's halves and quarters of the colour, for 7..12 the same
+BIOCOLOR_RS1 = np.array([10, 90, 10, 110, 75, 80, 110, 10, 60, 10, 116, 10, 43, 0], dtype=np.uint8)
+BIOCOLOR_GS1 = np.array([100, 100, 80, 10, 10, 15, 45, 100, 100, 41, 15, 118, 15, 20], dtype=np.uint8)
+BIOCOLOR_BS1 = np.array([10, 10, 125, 10, 10, 125, 10, 40, 10, 125, 125, 125, 125, 10], dtype=np.uint8)
+BIOCOLOR_RS2 = np.array([5, 45, 5, 55, 38, 40, 55, 5, 30, 5, 58, 5, 22, 0], dtype=np.uint8)
+BIOCOLOR_GS2 = np.array([50, 50, 40, 5, 5, 8, 23, 50, 50, 21, 8, 59, 8, 10], dtype=np.uint8)
+BIOCOLOR_BS2 = np.array([5, 5, 62, 5, 5, 63, 5, 20, 5, 63, 63, 63, 63, 5], dtype=np.uint8)
 # [0..71]: Delphi's Globals.pas up to 68, then 69..71 (added 2026-09-29)
 MODCOLOR_R = np.array([80, 240, 250, 200, 0, 100, 0, 0, 150, 250, 0, 250, 200, 230, 250, 200, 250, 0, 0, 150, 200, 100, 150, 150, 180, 150, 0, 200, 125, 125, 70, 70, 250, 250, 50, 250, 60, 240, 220, 240, 210, 230, 240, 0, 180, 180, 250, 240, 160, 0, 180, 0, 100, 0, 180, 220, 220, 140, 100, 20, 10, 140, 140, 250, 250, 170, 80, 150, 0, 90, 170, 230], dtype=np.uint8)
 # [0..71]: Delphi's Globals.pas up to 68, then 69..71 (added 2026-09-29)
@@ -71,7 +81,9 @@ BIRTHCOLOR_B = np.array([240, 0, 250, 240, 140, 160, 180, 200, 200, 0, 180, 240,
 # go up to 64, child modules (13) up to 19 and adult modules (14, 15) up to 71; Delphi
 # had 63, 13 and 68 (child module 14 added 2026-09-28; all-time 64, child 15, 16 and
 # adult 69..71 added 2026-09-29; child 17 added 2026-09-30; child 18, 19 added 2026-10-06).
-DNAVar = np.array([0, 255, 6, 5, 14, 25, 10, 26, 64, 64, 255, 255, 15, 19, 71, 71, 255, 255, 255, 255, 100, 203, 203, 203, 203], dtype=np.uint8)
+# Gene 7 packs two favourite directions in its halves, up to 255 (2026-10-16; was 26).
+# Gene 2 (food) goes up to 12: 7..12 are the omnivores (2026-10-17; was 6).
+DNAVar = np.array([0, 255, 12, 5, 14, 25, 10, 255, 64, 64, 255, 255, 15, 19, 71, 71, 255, 255, 255, 255, 100, 203, 203, 203, 203], dtype=np.uint8)
 # Delphi: Unit1.pas, [1..43] (index 0 is padding)
 PIC1 = np.array([0, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 5, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9, 9, 9, 0], dtype=np.uint8)
 # Delphi: Unit1.pas, [1..43] (index 0 is padding)

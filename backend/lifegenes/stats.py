@@ -2,7 +2,7 @@
 
 DoStat runs every 50 iterations. It keeps the current and the previous sample (Delphi's
 `[1]` and `[2]` array elements), adds it to the graph histories (`PERIODS`, scrolling)
-and rebuilds the 21 Global Info pages. The graphs themselves are drawn by the frontend
+and rebuilds the 25 Global Info pages. The graphs themselves are drawn by the frontend
 from the numbers in `Stats.to_json()` (the first history) and `Stats.history_json(k)`.
 """
 import numpy as np
@@ -20,23 +20,30 @@ PERIODS = ((STAT_EVERY, 400), (250, 400), (2500, 400))
 # Counter layout of DoStatCounts (Stats record fields of Unit1.pas).
 (F_CO, F_O, F_BIOD, F_BIOMASS, F_CELLS, F_EVO, F_EVO_MAX, F_BIRTH, F_DEATH, F_MATURE,
  F_PREDATORS, F_MASS, F_ENERGY, F_LIFE, F_AGE, F_AGE_DEATH, F_VIRUSES, F_ATTACKED,
- F_MOVE_CAN, F_MOVE_DO, F_DEATH_BY_ATTACK, F_SENSORS) = range(22)
-F_FOOD = 22          # 7 counters: food types 0..6 (Delphi FB[1..7])
-F_METAB = F_FOOD + 7  # 6 counters: metabolism (DNA 3) 0..5, x0.5 .. x2.5 (2026-10-05)
+ F_MOVE_CAN, F_MOVE_DO, F_DEATH_BY_ATTACK, F_SENSORS, F_MOVE_BLOCKED, F_OMNI,
+ F_OMNI_EXTRA, F_MSG_SENT, F_MSG_RCVD, F_MOVE_PAID, F_MOVE_MASS) = range(29)
+F_FOOD = 29          # 13 counters: food types 0..12 (Delphi FB[1..7]: 0..6; omnivores 2026-10-17)
+F_METAB = F_FOOD + 13  # 6 counters: metabolism (DNA 3) 0..5, x0.5 .. x2.5 (2026-10-05)
 N_FIELDS = F_METAB + 6
 
 # Graph kinds in Delphi's order (Stat.GrN 1..8 read StatGraph columns 1..8), then the web
 # additions: average energy per cell, the share of adult cells, and (2026-10-04) average
 # mass, energy per 1 mass, death age, births per death in the iteration, average health,
-# the highest evolution tree and the cells that survived an attack.
-# NaN where there is no value (death age and births per death when nobody died).
+# the highest evolution tree, the cells that survived an attack and (2026-10-16) the cells
+# whose move failed ("movement": the moves made), and (2026-10-17) the price of the moves
+# made, before the discounts and as paid, and the cells that sent and received a message.
+# NaN where there is no value (death age and births per death when nobody died, the move
+# price when nobody moved).
 LINE_GRAPHS = ("cells", "evolution", "age", "predators", "viruses", "cruelty", "sensors", "movement",
                "energy", "adults", "mass_avg", "energy_mass", "death_age", "born_died", "health",
-               "evo_max", "rescued")
+               "evo_max", "rescued", "move_blocked", "move_price", "move_paid", "msg_sent",
+               "msg_rcvd")
 
 # Graphs of shares, stacked: the substances (StatGraphM: CO, O, BIOD, biomass of all mass),
-# the food types (StatGraphB) and (2026-10-05) the metabolism values, of the living cells.
-SHARES = {"mass": 4, "food": 7, "metab": 6}
+# the food types (StatGraphB: 0..6, then the omnivores together), (2026-10-05) the
+# metabolism values and (2026-10-17) the omnivore types 7..12 and the omnivores on their
+# main and on their extra food, of the living cells.
+SHARES = {"mass": 4, "food": 8, "metab": 6, "omni": 6, "omnifood": 2}
 
 
 @njit(cache=True, nogil=True)
@@ -79,11 +86,27 @@ def DoStatCounts(BioMass, EnvO, EnvCO, EnvBI):
                 c[F_ATTACKED] += 1
             # Delphi counts Doomsday viruses (99) with the first food type.
             c[F_FOOD + (food if food < 99 else 0)] += 1
+            # omnivores, and those that eat their extra food: Memory set (2026-10-17)
+            if 7 <= food <= 12:
+                c[F_OMNI] += 1
+                if flags & 8:
+                    c[F_OMNI_EXTRA] += 1
             c[F_METAB + B.DNA[3]] += 1
-            if B.NextMovie > 0:
+            # the moves made, and those that failed (user decision, 2026-10-16; Delphi
+            # counted both as made)
+            if B.NextMovie >= 0xF0:
                 c[F_MOVE_DO] += 1
+                c[F_MOVE_PAID] += B.MoveCost             # what it paid (2026-10-17)
+                c[F_MOVE_MASS] += B.Mass
+            elif B.NextMovie > 0:
+                c[F_MOVE_BLOCKED] += 1
             if (B.DNA[17] >> 4) > 0:
                 c[F_MOVE_CAN] += 1
+            # messages sent in the last iteration, and received (read in the next turn)
+            if (B.Messages >> 4) > 0:
+                c[F_MSG_SENT] += 1
+            if (B.Messages & 0xF) > 0:
+                c[F_MSG_RCVD] += 1
             for k in range(21, 25):
                 s = B.DNA[k]
                 if 1 <= s <= 100:
@@ -207,6 +230,7 @@ class Stats:
         self.cur = np.zeros(N_FIELDS)
         self.prev = np.zeros(N_FIELDS)
         self.AllChemCount = [0.0, 0.0]   # Stat.AllChemCount[1], [2]
+        self._move_price = (0, 0)       # BIOMoveEn, BIOMoveEnForMass at the last sample
         self.histories = [History(every, cap) for every, cap in PERIODS]
         self.pages = []
         self.its = 0
@@ -224,6 +248,8 @@ class Stats:
         """Delphi: TForm1.DoStat, then DoStatVis for the pages."""
         self.prev = self.cur
         c = self.cur = DoStatCounts(world.BioMass, world.EnvO, world.EnvCO, world.EnvBI)
+        P = world.envp[0]
+        self._move_price = (int(P["BIOMoveEn"]), int(P["BIOMoveEnForMass"]))
         self.AllChemCount[1] = self.AllChemCount[0]
         self.AllChemCount[0] = c[F_CO] + c[F_O] + c[F_BIOD] + c[F_BIOMASS]
         self.its = int(world.Its)
@@ -242,8 +268,10 @@ class Stats:
         row[5] = c[F_DEATH_BY_ATTACK] + c[F_ATTACKED]   # "world cruelty"
         row[15] = c[F_EVO_MAX]
         row[16] = c[F_ATTACKED]                          # rescued attacks
-        food = np.zeros(7)
+        food = np.zeros(8)
         metab = np.zeros(6)
+        omni = np.zeros(6)
+        omnifood = np.zeros(2)
         if cells > 0:
             row[1] = max(c[F_EVO] / cells, 0)
             row[2] = c[F_AGE] / cells
@@ -251,13 +279,25 @@ class Stats:
             row[4] = c[F_VIRUSES] / cells
             row[6] = c[F_SENSORS] / cells
             row[7] = c[F_MOVE_DO] / cells
+            row[17] = c[F_MOVE_BLOCKED] / cells
+            row[20] = c[F_MSG_SENT] / cells
+            row[21] = c[F_MSG_RCVD] / cells
             row[8] = c[F_ENERGY] / cells
             row[9] = c[F_MATURE] / cells
             row[10] = c[F_MASS] / cells
             row[11] = c[F_ENERGY] / c[F_MASS] if c[F_MASS] > 0 else 0
             row[14] = c[F_LIFE] / cells
-            food = c[F_FOOD:F_FOOD + 7] / cells
+            food = np.append(c[F_FOOD:F_FOOD + 7], c[F_OMNI]) / cells
             metab = c[F_METAB:F_METAB + 6] / cells
+            omni = c[F_FOOD + 7:F_FOOD + 13] / cells
+            omnifood = np.array([c[F_OMNI] - c[F_OMNI_EXTRA], c[F_OMNI_EXTRA]]) / cells
+        # the moves made: their price before the discounts, by the movers' Mass, and paid
+        if c[F_MOVE_DO] > 0:
+            base, per_mass = self._move_price
+            row[18] = base + c[F_MOVE_MASS] / c[F_MOVE_DO] * per_mass
+            row[19] = c[F_MOVE_PAID] / c[F_MOVE_DO]
+        else:
+            row[18] = row[19] = np.nan
         # the deaths of the last iteration: their mean age, and the births per death
         if c[F_DEATH] > 0:
             row[12] = c[F_AGE_DEATH] / c[F_DEATH]
@@ -267,12 +307,12 @@ class Stats:
         mass = np.zeros(4)
         if total > 0:
             mass = np.array([c[F_CO], c[F_O], c[F_BIOD], c[F_BIOMASS]]) / total
-        shares = {"mass": mass, "food": food, "metab": metab}
+        shares = {"mass": mass, "food": food, "metab": metab, "omni": omni, "omnifood": omnifood}
         for hist in self.histories:
             hist.add(self.its, row, shares)
 
     def _pages(self):
-        """The 21 Global Info lines of TForm1.DoStatVis as {label, value, change}.
+        """The 25 Global Info lines of TForm1.DoStatVis as {label, value, change}.
 
         Delphi bug #16 (fixed): Delphi divided by zero (exception) when the previous
         sample had no cells or the last iteration had no deaths; such values are None here.
@@ -317,10 +357,17 @@ class Stats:
         avg(F_AGE, "Average Age")
         avg(F_AGE_DEATH, "Average Death Age", per=F_DEATH)
         avg(F_PREDATORS, "Predators", scale=100, suffix=" %")
+        # omnivores, and of them those on their main and on their extra food (2026-10-17)
+        avg(F_OMNI, "Omnivores", scale=100, suffix=" %")
+        va = _ratio(c[F_OMNI] - c[F_OMNI_EXTRA], c[F_OMNI])
+        vb = _ratio(p[F_OMNI] - p[F_OMNI_EXTRA], p[F_OMNI])
+        add("Omnivores on main food", "n/a" if va is None else f"{va * 100:.2f} %", _change(va, vb))
+        avg(F_OMNI_EXTRA, "Omnivores on extra food", per=F_OMNI, scale=100, suffix=" %")
         avg(F_VIRUSES, "Viruses", scale=100, suffix=" %")
         add("Number of rescued attacks", str(int(c[F_ATTACKED])))
         avg(F_MOVE_CAN, "Cells can move", scale=100, suffix=" %")
-        avg(F_MOVE_DO, "Cells perform movement", scale=100, suffix=" %")
+        avg(F_MOVE_DO, "Cells moved", scale=100, suffix=" %")
+        avg(F_MOVE_BLOCKED, "Cells blocked moving", scale=100, suffix=" %")
         avg(F_SENSORS, "Sensor usage index")
         add("All mass", f"{self.AllChemCount[0]:.2f}", _change(self.AllChemCount[0], self.AllChemCount[1]))
         return pages

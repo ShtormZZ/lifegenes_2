@@ -283,7 +283,7 @@ def test_sync_paces_the_world_and_queues_a_packet_per_iteration(engine):
     c.connections += 1                         # SYNC is for a connected page
     try:
         engine.set_zoom(C, open=True, vis="v2")
-        engine.set_sync(C, 8)
+        engine.set_refresh(sync=8)
         assert engine.status(C)["sync"] == 8
         its0 = engine.status(C)["its"]
         engine.command("start")
@@ -299,26 +299,23 @@ def test_sync_paces_the_world_and_queues_a_packet_per_iteration(engine):
         # each took the events of its iteration: none are left for the usual packet
         recs = np.frombuffer(engine.frame_packet(C, "zoom")[2], CELL_DTYPE)
         assert not (recs["ev"] != 0).any()
-        engine.set_sync(C, 0)
+        engine.set_refresh(sync=0)
         assert engine.status(C)["sync"] == 0 and not c.sync_packets
     finally:
-        engine.set_sync(C, 0)
+        engine.set_refresh(sync=0)
         c.connections -= 1
 
 
-def test_sync_pace_is_the_slowest_connected_page(engine):
-    a, b = engine.client("sync-a"), engine.client("sync-b")
+def test_refresh_is_one_for_every_page(engine):
+    # the admin's choice (user decision, 2026-10-17): no page of its own
     try:
-        engine.set_sync("sync-a", 8)
-        engine.set_sync("sync-b", 2)
-        assert engine.sync_fps == 0            # nobody connected
-        a.connections += 1
-        assert engine.sync_fps == 8
-        b.connections += 1
-        assert engine.sync_fps == 2
+        engine.set_refresh(interval_ms=1000, sync=4)
+        st = engine.status("anybody")
+        assert (st["interval"], st["sync"]) == (1000, 4) and engine.sync_fps == 4
         with pytest.raises(ValueError):
-            engine.set_sync("sync-a", 5)
+            engine.set_refresh(interval_ms=100, sync=5)
+        assert (engine.frame_interval_ms, engine.sync_fps) == (1000, 4)   # neither changed
+        with pytest.raises(ValueError):
+            engine.set_refresh(interval_ms=20000)
     finally:
-        for cid, c in (("sync-a", a), ("sync-b", b)):
-            engine.set_sync(cid, 0)
-            c.connections = 0
+        engine.set_refresh(interval_ms=500, sync=0)

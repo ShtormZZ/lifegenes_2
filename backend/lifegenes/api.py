@@ -4,7 +4,8 @@ Run: uvicorn lifegenes.api:app --reload
 
 `/` is the page for everybody: watching the world, its own view and zoom, cell info.
 `/admin` is the same page with the controls, after signing in (auth.py); the endpoints
-that change the world (commands, Auto restart, settings) require that sign-in.
+that change the world (commands, Auto restart, settings, Refresh and Quality for every
+page) and the DNA statistics (/dna.html) require that sign-in.
 """
 import asyncio
 import hashlib
@@ -23,7 +24,7 @@ from pydantic import BaseModel
 
 from . import __version__, auth, dnastats
 from .constants import (BIOCOLOR_B, BIOCOLOR_G, BIOCOLOR_R, DNAMax, DNAVar, MODCOLOR_B,
-                        MODCOLOR_G, MODCOLOR_R, EnvX, EnvY)
+                        MODCOLOR_G, MODCOLOR_R, EnvX, EnvY, OMNI_EXTRA, OMNI_MAIN)
 from .engine import COMMANDS, Engine
 from .hub import Hub
 from .render import PicH, PicW, WORLD_MODES, ZOOM_MODES
@@ -163,7 +164,9 @@ def health():
 @app.get("/api/info")
 def info():
     colors = {"food": np.stack([BIOCOLOR_R, BIOCOLOR_G, BIOCOLOR_B], 1).tolist(),
-              "module": np.stack([MODCOLOR_R, MODCOLOR_G, MODCOLOR_B], 1).tolist()}
+              "module": np.stack([MODCOLOR_R, MODCOLOR_G, MODCOLOR_B], 1).tolist(),
+              # the omnivores 7..12: [main food, extra food], for their two colours in the zoom
+              "omni": np.stack([OMNI_MAIN, OMNI_EXTRA], 1).tolist()}
     return {"world": {"width": EnvX, "height": EnvY}, "picture": {"width": PicW, "height": PicH},
             "colors": colors,
             "dna_genes": DNAMax, "about": f"{ABOUT_TEXT}\n\nWeb port {__version__}",
@@ -219,18 +222,35 @@ def autorestart(body: Toggle, request: Request):
     return engine.status(_cid(request))
 
 
-class Sync(BaseModel):
-    fps: int
+class Refresh(BaseModel):
+    interval_ms: int | None = None
+    sync: int | None = None
 
 
-@app.put("/api/sync", dependencies=ADMIN)
-def sync(body: Sync, request: Request):
-    """Refresh > SYNC: the world at most `fps` iterations per second (engine.SYNC_FPS)
-    and the zoom packet of every iteration for this page, until it disconnects; 0 ends
-    it."""
+@app.put("/api/refresh", dependencies=ADMIN)
+def refresh(body: Refresh, request: Request):
+    """Refresh for every page (user decision, 2026-10-17): the time between pictures
+    (`interval_ms`), or SYNC: the world at most `sync` iterations per second
+    (engine.SYNC_FPS) and the zoom packet of every iteration for every page; 0 ends it."""
     engine = _engine(request)
     try:
-        engine.set_sync(_cid(request), body.fps)
+        engine.set_refresh(body.interval_ms, body.sync)
+    except ValueError as err:
+        raise HTTPException(422, str(err)) from None
+    return engine.status(_cid(request))
+
+
+class Quality(BaseModel):
+    level: str
+
+
+@app.put("/api/quality", dependencies=ADMIN)
+def quality(body: Quality, request: Request):
+    """Quality of the world picture for every page: medium, high or best
+    (render.WEBP_LEVELS; user decision, 2026-10-16)."""
+    engine = _engine(request)
+    try:
+        engine.set_quality(body.level)
     except ValueError as err:
         raise HTTPException(422, str(err)) from None
     return engine.status(_cid(request))
@@ -274,7 +294,7 @@ def cell_details(request: Request):
     return data
 
 
-@app.get("/api/dna-stats")
+@app.get("/api/dna-stats", dependencies=ADMIN)
 def dna_stats(request: Request, food: str = "all", stage: str = "all"):
     """DNA statistics of the living cells, for balance analysis (page /dna.html): per gene
     value the share of cells and their mean energy, mass, age and share of adults. A

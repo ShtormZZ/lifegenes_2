@@ -59,11 +59,8 @@ def world_view(world, subtype, p=None, evo_max=10):
 
 
 def settled(world, subtype):
-    """The world view once old trails have faded to the background."""
-    p = world_view(world, subtype)
-    for _ in range(30):
-        world_view(world, subtype, p)
-    return p
+    """The world view of the world as it is (it has no trails since 2026-10-16)."""
+    return world_view(world, subtype)
 
 
 def light(world, sun, temp):
@@ -162,19 +159,21 @@ def test_environment_view_does_not_stretch_traces(w):
     assert px(p, 3, 4) == (51, 51, 0)
 
 
-def test_biology_view_fades_old_pixels_to_the_background(w):
+def test_biology_view_leaves_no_trails(w):
+    # an empty place is the background at once: nothing of the last picture is kept
+    # (user decision, 2026-10-16; was 80 % of it, fading)
     light(w, 0, 0)                                     # background: chemicals only, 25
     p = wpic()
     p[:] = 100
     p[7, 7] = 0
     put(w, 5, 5, dna={2: 2}, Mass=2)
     world_view(w, 1, p)
-    assert px(p, 6, 6) == (85, 85, 85)                 # empty: 25 + 80 % of (100 - 25)
-    assert px(p, 8, 8) == (5, 5, 5)                    # darker: up to it, 25 - 80 % of 25
+    assert px(p, 6, 6) == px(p, 8, 8) == (25, 25, 25)
     assert px(p, 5, 5) == (20, 160, 250)               # the heaviest cell: full colour
-    for _ in range(40):
-        world_view(w, 1, p)
-    assert px(p, 6, 6) == px(p, 8, 8) == (25, 25, 25)  # trails end at the background
+    for m in range(R.N_WORLD_MODES):
+        old = wpic()
+        old[:] = 200
+        assert np.array_equal(world_view(w, m, old), world_view(w, m)), R.WORLD_MODES[m]
 
 
 def test_background_is_chemicals_light_and_temperature(w):
@@ -206,7 +205,7 @@ def test_background_follows_the_rows(w):
 
 
 def test_dark_cells_are_lifted_above_the_background(w):
-    put(w, 5, 5, dna={2: 7}, Mass=1)                   # BIOCOLOR[7] = (0, 40, 20)
+    put(w, 5, 5, dna={2: 99}, Mass=1)                  # a Doomsday virus: (0, 40, 20)
     put(w, 9, 9, dna={2: 2}, Mass=50)
     assert px(world_view(w, 1), 5, 5) == (0, 100, 50)  # hue kept, brightest channel 100
     put(w, 6, 6, dna={14: 36})                         # MODCOLOR[36] = (60, 60, 60)
@@ -234,7 +233,7 @@ def test_all_modes_at_once_match_one_by_one():
     snap = snapshot(sim.world)
     pics = np.zeros(R.FRAMES_SHAPE, np.uint8)
     rnd = np.random.default_rng(1)
-    pics[:] = rnd.integers(0, 256, pics.shape, np.uint8)   # old trails to fade
+    pics[:] = rnd.integers(0, 256, pics.shape, np.uint8)   # old pictures, drawn over
     expected = pics.copy()
     r = rows(sim.world)
     R.VisualizeAll(pics, snap, r, 7)
@@ -551,6 +550,18 @@ def test_png_stacks_frames():
     from PIL import Image
     img = Image.open(BytesIO(R.to_png(np.zeros((3, R.PicH, R.PicW, 3), np.uint8))))
     assert img.size == (R.PicW, 3 * R.PicH)
+
+
+def test_webp_quality_levels():
+    # the page's Quality: medium q80 (as before), high q95, best lossless (2026-10-16)
+    from io import BytesIO
+    from PIL import Image
+    img = np.random.default_rng(1).integers(0, 256, (R.PicH, R.PicW, 3), np.uint8)
+    medium, high, best = (R.to_webp(img, q) for q in ("medium", "high", "best"))
+    assert R.to_webp(img) == medium
+    assert medium[12:16] == high[12:16] == b"VP8 " and best[12:16] == b"VP8L"   # lossy, lossless
+    assert len(medium) < len(high) < len(best)
+    assert np.array_equal(np.asarray(Image.open(BytesIO(best)).convert("RGB")), img)
 
 
 def test_hints():

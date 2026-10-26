@@ -9,13 +9,26 @@ would silently truncate. Places where the port fixes a Delphi bug are marked
 import numpy as np
 from numba import njit
 
-from .constants import CENTR, MASS_UPKEEP_SHARE, EnvX, EnvY
+from .constants import CENTR, MASS_UPKEEP_SHARE, OMNI_EXTRA, OMNI_FIRST, OMNI_LAST, OMNI_MAIN, EnvX, EnvY
 from .pascal import pas_div, pas_random, pas_round
 
 _JIT = dict(cache=True, nogil=True)
 
 
 # --- flags ------------------------------------------------------------------------
+
+@njit(**_JIT)
+def FoodTypeOn(P, food):
+    """Whether food type `food` is allowed (Settings > Food types). An omnivore needs both of
+    its foods allowed too (user decision, 2026-10-17).
+    Delphi bug #9 (fixed): DNAFoodTypeOn[99] (Doomsday viruses) read past the array."""
+    if food > OMNI_LAST or P.DNAFoodTypeOn[food] == 0:
+        return False
+    if food >= OMNI_FIRST:
+        k = food - OMNI_FIRST
+        return P.DNAFoodTypeOn[OMNI_MAIN[k]] != 0 and P.DNAFoodTypeOn[OMNI_EXTRA[k]] != 0
+    return True
+
 
 @njit(**_JIT)
 def FLAGS_GetFlag(b, position):
@@ -313,6 +326,7 @@ def BIO_EraseCell(B):
     B.Mass = 0
     B.Life = 0
     B.NextMovie = 0
+    B.MoveCost = 0
     B.Messages = 0
     B.free = True
     FLAGS_SetIsNew(B, True)
@@ -348,12 +362,12 @@ def BIO_MassUpkeep(B, Mature):
       56: 2 + 0.4 * Mass, from Mass 8 plus 3 instead of 2;
       57: 4 + 0.2 * Mass.
     58 pays by mass bands, the heavier the cheaper: 12 up to Mass 10, 8 up to 20, 6 above.
-    Child module 14 makes it 1 in the first iteration of life and 2 after that, until
-    adulthood, whatever the mass and the module (user decision, 2026-10-06; was 1). The
-    upkeep is paid before the cell ages, so LifeCount is 0 in its first iteration.
+    Child module 14 makes it free up to Mass 3 and 3 above, until adulthood, whatever the
+    module (user decision, 2026-10-18; before: 1 in the first iteration of life and 2
+    after that, from 2026-10-06; 1 before that).
     (User decisions, 2026-09-28 and 2026-09-29; Delphi: 1..5 plus the share, 58 a flat 5.)"""
     if B.DNA[13] == 14 and not Mature:
-        return 1 if B.LifeCount == 0 else 2
+        return 0 if B.Mass <= 3 else 3
     t = DNA_HaveAlltimeModuleLong(B, 54, 58)
     if t == 0:
         return np.int64(B.Mass)

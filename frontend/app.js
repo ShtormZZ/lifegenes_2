@@ -9,9 +9,6 @@ import { Playout } from './playout.js';
 import { connectLive } from './ws.js';
 
 const DEFAULT_FRAME_INTERVAL_MS = 500;
-// Refresh > SYNC n fps, for the admin: the world at most n iterations a second and the
-// zoom of every iteration (engine.SYNC_FPS)
-const SYNC_FPS = [2, 4, 8];
 
 const $ = (id) => document.getElementById(id);
 
@@ -138,7 +135,8 @@ function buildAdmin() {
   });
   $('actions').prepend(actions);
   document.body.classList.add('is-admin');
-  addSyncOptions();
+  refreshSelect.disabled = false;
+  $('dna-stats-item').hidden = false;
   initPerf();
   if (lastStatus) renderStatus(lastStatus);
 }
@@ -209,12 +207,16 @@ function renderAdmin(st) {
   const auto = $('autorestart');
   auto.disabled = false;
   auto.checked = st.autorestart;
+  $('quality-box').hidden = false;
+  const quality = $('picture-quality');
+  if (st.quality && document.activeElement !== quality) quality.value = st.quality;
 }
 
 function renderStatus(st) {
   lastStatus = st;
   const ready = st.ready;
   if (isAdmin) renderAdmin(st);
+  renderRefresh(st);
 
   renderView(st.view);
   renderInspect(ready, st.inspect);
@@ -575,56 +577,45 @@ const ZOOM_CELL_PX = 11;
 // A zoomed cell on the page, px; the server's `scale` (2: right click) makes it larger.
 const ZOOM_CELL_CSS = 16;
 
-// Refresh: the time between pictures, ms, or for the admin "sync<n>" (SYNC_FPS). The
-// choice is kept as it was made: SYNC comes back once the admin's options are there.
+// Refresh: the time between pictures, ms, or SYNC n fps ("sync<n>": the world at most n
+// iterations a second and the zoom of every iteration, engine.SYNC_FPS). The admin sets it
+// for every page (PUT /api/refresh); the others see it, the list stays disabled for them
+// (user decision, 2026-10-17). The status says which it is.
 const refreshSelect = $('frame-interval');
-let refresh = storageGet('frameInterval') ?? String(DEFAULT_FRAME_INTERVAL_MS);
-let syncSent = 0; // the SYNC pace the server has for this page
+let period = DEFAULT_FRAME_INTERVAL_MS; // the zoom's: its animations fill the time between pictures
 
-function showRefresh() {
-  refreshSelect.value = refresh;
-  if (refreshSelect.value !== refresh) refreshSelect.value = String(DEFAULT_FRAME_INTERVAL_MS);
-}
-
-// the SYNC pace chosen, 0: an interval
-function syncFps() {
-  const m = /^sync(\d+)$/.exec(refreshSelect.value);
-  return m ? Number(m[1]) : 0;
-}
-
-// the time between pictures, ms: as chosen, or the beat of SYNC
-function frameInterval() {
-  const fps = syncFps();
-  return fps ? 1000 / fps : Number(refreshSelect.value);
-}
-
-// Tell the server and the zoom (its animations fill the time between pictures).
-function applyRefresh() {
-  live.send({ type: 'interval', ms: frameInterval() });
-  zoomView.setPeriod(frameInterval());
-  const fps = syncFps();
-  if (isAdmin && fps !== syncSent) {
-    syncSent = fps;
-    api.sync(fps).then(renderStatus, (e) => {
-      syncSent = 0; // the server ends it when the page goes; a 401 ends the sign-in
-      commandFailed(e);
-    });
+function renderRefresh(st) {
+  if (st.interval == null) return;
+  const value = st.sync ? `sync${st.sync}` : String(st.interval);
+  if (document.activeElement !== refreshSelect) refreshSelect.value = value;
+  const ms = st.sync ? 1000 / st.sync : st.interval;
+  if (ms !== period) {
+    period = ms;
+    zoomView.setPeriod(ms);
   }
 }
 
-// The admin's choices: SYNC 2, 4 and 8 fps after the intervals.
-function addSyncOptions() {
-  for (const fps of SYNC_FPS) refreshSelect.add(new Option(`SYNC ${fps} fps`, `sync${fps}`));
-  showRefresh();
-  applyRefresh();
-}
+zoomView.setPeriod(period);
+refreshSelect.addEventListener('change', async () => {
+  const m = /^sync(\d+)$/.exec(refreshSelect.value);
+  const body = m ? { sync: Number(m[1]) } : { interval_ms: Number(refreshSelect.value), sync: 0 };
+  try {
+    renderStatus(await api.refresh(body));
+  } catch (e) {
+    commandFailed(e);
+  }
+});
 
-showRefresh();
-zoomView.setPeriod(frameInterval());
-refreshSelect.addEventListener('change', () => {
-  refresh = refreshSelect.value;
-  storageSet('frameInterval', refresh);
-  applyRefresh();
+// Quality of the world picture (render.WEBP_LEVELS): medium as before, high sharper, best
+// without loss, ~8 times the bytes. The admin chooses it for every page (PUT /api/quality,
+// user decision, 2026-10-16); the status says which it is.
+const qualitySelect = $('picture-quality');
+qualitySelect.addEventListener('change', async () => {
+  try {
+    renderStatus(await api.quality(qualitySelect.value));
+  } catch (e) {
+    commandFailed(e);
+  }
 });
 let still = null; // the last world picture, kept to redraw the selection mark
 
@@ -1513,8 +1504,6 @@ const live = connectLive({
   onOpen() {
     liveOpen = true;
     setConnection(true);
-    syncSent = 0; // the server ended SYNC with the last connection
-    applyRefresh();
     live.send({ type: 'visible', on: !document.hidden });
     live.send({ type: 'zoom', vis: 'v2' }); // a view restored from an older page may say v1
   },

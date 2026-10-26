@@ -31,6 +31,8 @@ def test_submit_draws_all_modes(wf):
     assert (version, its) == (1, 7) and data[8:12] == b"WEBP"
     assert wf.picture(1)[2] is data                # encoded once per version
     assert wf.picture(1, "png")[2][:4] == b"\x89PNG"
+    best = wf.picture(1, "webp", "best")[2]        # each quality encoded on its own
+    assert best[12:16] == b"VP8L" and wf.picture(1)[2] is data
 
 
 def test_a_submit_while_busy_asks_for_a_refresh(wf, monkeypatch):

@@ -12,7 +12,7 @@ Directions are Delphi's `pos`: 1 up (y - 1), 2 down, 3 left (x - 1), 4 right.
 import numpy as np
 from numba import njit
 
-from .constants import EnvX, EnvY
+from .constants import FOOD_VIRUS, OMNI_LAST, EnvX, EnvY
 from .helpers import (BIO_LifeIsLow, FLAGS_GetAttack, FLAGS_GetIsNew, FLAGS_GetMature,
                       FLAGS_GetMemory, MSG_GetMessageOut)
 from .pascal import pas_trunc
@@ -21,7 +21,7 @@ _JIT = dict(cache=True, nogil=True)
 
 CELL_DTYPE = np.dtype([
     ("flags", np.uint8),      # F_*
-    ("food", np.uint8),       # DNA[2], 7 for >= 7 (Doomsday viruses: 99)
+    ("food", np.uint8),       # DNA[2], 13 for the Doomsday viruses (99; 7 until 2026-10-17)
     ("mass", np.uint8),       # capped at 255
     ("life", np.uint8),       # health; its maximum is the mass (ShowBioInfo)
     ("energy", np.uint16),    # capped at 65535, 0 below 0
@@ -201,7 +201,7 @@ def PackCells(out, W, EO, ECO, EBI, ConstDNAAge, acc):
             if not B.free and B.LifeCount > ConstDNAAge[B.DNA[3]]:
                 f |= F_OLD
             O.flags = f
-            O.food = B.DNA[2] if B.DNA[2] < 7 else 7
+            O.food = B.DNA[2] if B.DNA[2] <= OMNI_LAST else FOOD_VIRUS
             O.mass = min(max(np.int64(B.Mass), 0), 255)
             O.life = min(max(np.int64(B.Life), 0), 255)
             O.energy = min(max(np.int64(B.Energy), 0), 65535)

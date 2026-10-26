@@ -50,7 +50,7 @@
         <div class="dropdown">
           <button class="btn btn-icon" title="Help" aria-haspopup="menu"><svg><use href="#i-help"/></svg></button>
           <div class="dropdown-menu" role="menu">
-            <button role="menuitem" data-action="dnaStats">DNA statistics</button>
+            <button role="menuitem" data-action="dnaStats" id="dna-stats-item" hidden>DNA statistics</button>
             <button role="menuitem" data-action="species">Number of unique species</button>
             <button role="menuitem" data-action="about">About</button>
           </div>
@@ -167,14 +167,27 @@
       <div class="indicators" id="indicators" aria-label="World state"></div>
       <!-- Delphi: Label7 (Run, Pause, the view mode after a click, hints) -->
       <div class="metric-message" id="message" role="status" hidden></div>
-      <label class="metric metric-select metric-refresh" title="How often the pictures are refreshed. SYNC (admin): the world runs at that many iterations a second, and the zoom shows every one of them">
+      <!-- the admin sets it for every page; the others see it -->
+      <label class="metric metric-select metric-refresh" title="How often the pictures are refreshed, set by the admin for everybody watching. SYNC: the world runs at that many iterations a second, and the zoom shows every one of them">
         <span class="metric-label">Refresh</span>
-        <select id="frame-interval">
+        <select id="frame-interval" disabled>
           <option value="100">0.1 s</option>
           <option value="250">0.25 s</option>
-          <option value="500">0.5 s</option>
+          <option value="500" selected>0.5 s</option>
           <option value="1000">1 s</option>
           <option value="2000">2 s</option>
+          <option value="sync2">SYNC 2 fps</option>
+          <option value="sync4">SYNC 4 fps</option>
+          <option value="sync8">SYNC 8 fps</option>
+        </select>
+      </label>
+      <!-- admin only: the quality every page gets -->
+      <label class="metric metric-select" id="quality-box" hidden title="Quality of the world picture (WebP) for everybody watching. Medium: as before. High: sharper, about twice the traffic. Best: without loss, the exact colours of the cells, about 8 times the traffic">
+        <span class="metric-label">Quality</span>
+        <select id="picture-quality">
+          <option value="medium">Medium</option>
+          <option value="high">High</option>
+          <option value="best">Best</option>
         </select>
       </label>
       <div class="metric metric-conn"><span class="dot" id="conn-dot"></span><span id="conn-text">Connecting…</span></div>

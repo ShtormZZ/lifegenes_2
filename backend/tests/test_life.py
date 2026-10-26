@@ -219,6 +219,8 @@ def test_child_16_moves_3_cheaper_per_kin(w):
 def test_child_18_19_small_hungry_cells_move_cheaper(w, module, mass, fed, saved):
     # user decision, 2026-10-06: 18 -30 below Mass 3, 19 -20 below Mass 5, with no food
     w.envp[0]["BIOMatureEn"] = 255
+    w.envp[0]["BIOMoveEn"] = 30                       # a move dearer than the discounts
+    w.envp[0]["BIOMoveEnForMass"] = 0
     for x, genes in ((100, {13: module}), (200, {})):
         w.EnvO[x, MID] = 10 if fed else 0             # food 1 eats O
         # DNA 17 = 0x11: always moves; DNA 18 = 0x40: to the right
@@ -283,7 +285,7 @@ def test_adult_69_loner_breeds_for_half(w):
     # user decision, 2026-09-29: Childbirth energy 250 -> 125 when no cells around
     w.envp[0]["BioMut"] = 0
     for x, module, neighbour in ((100, 69, False), (200, 67, False), (300, 69, True)):
-        put(w, x, MID, dna={2: 0, 7: 1, 14: module}, mature=True, Mass=5, Life=5, Energy=200)
+        put(w, x, MID, dna={2: 0, 7: 0x11, 14: module}, mature=True, Mass=5, Life=5, Energy=200)
         if neighbour:
             put(w, x, MID + 1, dna={1: 9, 2: 0}, Mass=2, Life=2, Energy=100)
     run_iteration(w)
@@ -296,7 +298,7 @@ def test_adult_69_loner_breeds_for_half(w):
 def test_adult_71_bites_strangers_with_the_family(w, kin):
     # user decision, 2026-09-29: -1 Health to a stranger per kin neighbour, 4 - kin Shock
     for x, genes in ((100, {14: 71}), (200, {})):
-        put(w, x, MID, dna={1: 7, 2: 1, 7: 4, **genes}, mature=True, Mass=20, Life=12, Energy=100)
+        put(w, x, MID, dna={1: 7, 2: 1, 7: 0x44, **genes}, mature=True, Mass=20, Life=12, Energy=100)
         put(w, x + 1, MID, dna={1: 8, 2: 1}, Mass=10, Life=8, Energy=100)   # stranger, right
         _kin_around(w, x, kin)
     run_iteration(w)
@@ -308,7 +310,7 @@ def test_adult_71_bites_strangers_with_the_family(w, kin):
 
 def test_adult_71_needs_the_family_and_spares_it(w):
     for x, right, kin in ((100, 8, 0), (200, 7, 1), (300, 8, 1)):
-        put(w, x, MID, dna={1: 7, 2: 1, 7: 4, 14: 71}, mature=True, Mass=20, Life=12, Energy=100)
+        put(w, x, MID, dna={1: 7, 2: 1, 7: 0x44, 14: 71}, mature=True, Mass=20, Life=12, Energy=100)
         young = {13: 1} if x == 300 else {}           # poison resistant child
         put(w, x + 1, MID, dna={1: right, 2: 1, **young}, Mass=10, Life=8, Energy=100)
         _kin_around(w, x, kin)
@@ -365,6 +367,79 @@ def test_life_move_not_off_the_top(w):
     assert not cell(w, 10, 1)["free"]
 
 
+def _moves(w, taken, mass=5):
+    """A cell at (100, MID) that moves right (DNA 17 = 0x11: always; 18 = 0x40: right) and
+    one at (200, MID) that does not move; with `taken`, a cell where the first one goes.
+    Returns (moved, the Energy the first one has less after the life phase and the moves,
+    the price of its move: BIOMoveEn + BIOMoveEnForMass per 1 Mass it had then)."""
+    w.envp[0]["BIOBirthEnergy"] = 5000                   # adults that do not give birth
+    if taken:
+        put(w, 101, MID, dna={2: 1})
+    for x, move in ((100, {17: 0x11, 18: 0x40}), (200, {})):
+        put(w, x, MID, dna={2: 1, **move}, mature=True, Mass=mass, Life=mass, Energy=400)
+    run_iteration(w)
+    life.LifeMove(w.BioMass, w.envp, *WHOLE, 1)
+    moved = bool(cell(w, 100, MID)["free"])
+    a = cell(w, 101 if moved else 100, MID)
+    P = w.envp[0]
+    price = int(P["BIOMoveEn"]) + int(a["Mass"]) * int(P["BIOMoveEnForMass"])   # fed: + 1
+    return moved, int(cell(w, 200, MID)["Energy"]) - int(a["Energy"]), price
+
+
+@pytest.mark.parametrize("taken", [False, True])
+def test_a_move_costs_its_price_and_a_failed_one_a_quarter(w, taken):
+    # the push costs 1/4: 3/4 comes back (user decision, 2026-10-16; before, all of it)
+    moved, paid, price = _moves(w, taken)
+    assert moved == (not taken) and paid == (price // 4 if taken else price)
+    if taken:
+        assert cell(w, 100, MID)["NextMovie"] == 4 and cell(w, 100, MID)["MoveCost"] == 0
+
+
+@pytest.mark.parametrize("per_mass, mass", [(0, 5), (1, 5), (3, 5), (3, 20), (5, 60)])
+def test_a_move_costs_more_per_mass(w, per_mass, mass):
+    # BIOMoveEn + BIOMoveEnForMass per 1 Mass (user decision, 2026-10-16); 20 + 5 * 61 = 325
+    # does not fit the byte MoveCost was
+    w.envp[0]["BIOMoveEnForMass"] = per_mass
+    moved, paid, price = _moves(w, False, mass)
+    assert moved and paid == price == int(w.envp[0]["BIOMoveEn"]) + (mass + 1) * per_mass
+    _, paid, price = _moves(w, True, mass)
+    assert paid == price // 4
+
+
+def test_a_move_off_the_world_costs_a_quarter(w):
+    w.envp[0]["BIOMatureEn"] = 255
+    for x, move in ((100, {17: 0x11, 18: 0x10}), (200, {})):   # up, from the top row
+        put(w, x, 1, dna={2: 1, **move}, Mass=5, Life=5, Energy=200)
+    run_iteration(w)
+    life.LifeMove(w.BioMass, w.envp, *WHOLE, 1)
+    assert not cell(w, 100, 1)["free"]
+    P = w.envp[0]
+    price = int(P["BIOMoveEn"]) + int(cell(w, 100, 1)["Mass"]) * int(P["BIOMoveEnForMass"])
+    assert cell(w, 200, 1)["Energy"] - cell(w, 100, 1)["Energy"] == price // 4
+
+
+def test_adult_41_moves_free_with_little_energy(w):
+    # it needed BIOMoveEn + 10 Energy for a free move before (user decision, 2026-10-16)
+    w.envp[0]["BIOMatureEn"] = 255
+    put(w, 100, MID, dna={2: 1, 14: 41, 17: 0x11, 18: 0x40}, mature=True, Mass=5, Life=5, Energy=20)
+    put(w, 200, MID, dna={2: 1, 14: 41}, mature=True, Mass=5, Life=5, Energy=20)
+    put(w, 300, MID, dna={2: 1, 17: 0x11, 18: 0x40}, mature=True, Mass=5, Life=5, Energy=20)
+    w.EnvO[100, MID] = w.EnvO[200, MID] = w.EnvO[300, MID] = 0     # no food: 15 Energy at the move
+    run_iteration(w)
+    assert cell(w, 100, MID)["NextMovie"] == 4 and cell(w, 300, MID)["NextMovie"] == 0
+    assert cell(w, 100, MID)["Energy"] == cell(w, 200, MID)["Energy"]
+
+
+def test_the_place_left_keeps_nothing_of_the_cell(w):
+    B = put(w, 10, 10, NextMovie=4, Mass=3, Life=3, MoveCost=20, Actions=4)
+    h.FLAGS_SetAttack(B, True)
+    life.LifeMove(w.BioMass, w.envp, *WHOLE, 1)
+    old, new = cell(w, 10, 10), cell(w, 11, 10)
+    assert old["free"] and not h.FLAGS_GetAttack(old) and old["Actions"] == 0
+    # what the move took stays with the cell until its next turn (Move price graph, 2026-10-17)
+    assert h.FLAGS_GetAttack(new) and new["Actions"] == 4 and new["MoveCost"] == 20
+
+
 def test_gravity_pulls_down(w):
     w.envp[0]["Gravity"] = 1  # random(1) == 0 always
     put(w, 10, 10)
@@ -402,14 +477,19 @@ def test_look_in_dir_free(w):  # bug #29 fixed: sensor 169 is "preferred cell is
     assert not life.LookInDir(w.BioMass, w.EnvO, w.EnvCO, w.EnvBI, 50, MID, 1, 0, 0)
 
 
-@pytest.mark.parametrize("age,direction", [(3, 2), (7, 3), (11, 4), (15, 1)])
-def test_direction_changes_every_4_iterations(w, age, direction):  # bug #30 fixed
-    # DNA17 = 0x11: always move, always take the high nibble of DNA18 = 10 (turn every 4)
-    put(w, 100, MID, dna={17: 0x11, 18: 0xA0}, Mass=5, Life=5, Energy=200, LifeCount=age)
+def test_direction_10_goes_on_while_the_way_is_free(w):
+    # user decision, 2026-10-16; before, a new direction every 4 iterations of life, which
+    # went up, down, left, right: nowhere. DNA17 = 0x11: always move, take the high half of
+    # DNA18 = 10. Gene 7 = 0x10: the favourite place to go is up.
+    for x, last in ((100, 0xF4), (200, 0xF4), (300, 0x04), (400, 0)):
+        put(w, x, MID, dna={7: 0x10, 17: 0x11, 18: 0xA0}, Mass=5, Life=5, Energy=200,
+            NextMovie=last)
+    put(w, 201, MID)                                   # the way on is taken
     run_iteration(w)
-    B = cell(w, 100, MID)
-    assert B["LifeCount"] == age + 1
-    assert B["NextMovie"] == direction                  # ((age + 1) div 4) mod 4 + 1
+    nm = [int(cell(w, x, MID)["NextMovie"]) for x in (100, 200, 300, 400)]
+    assert nm == [4, 1, 1, 1]          # on to the right; else a free place, up first
+    e = [int(cell(w, x, MID)["Energy"]) for x in (100, 200, 300, 400)]
+    assert e[0] - e[1] == e[0] - e[2] == e[0] - e[3] == 3   # looking costs 3, going on not
 
 
 def test_old_cell_dies_and_returns_mass(w):
@@ -426,16 +506,44 @@ def test_old_cell_dies_and_returns_mass(w):
 
 def test_gemmation_creates_child(w):
     w.envp[0]["BioMut"] = 0  # EnvCurRad = 0: no mutations
-    parent = put(w, 100, MID, dna={2: 0, 7: 1, 14: 0}, mature=True, Mass=5, Life=5, Energy=400)
+    parent = put(w, 100, MID, dna={2: 0, 7: 0x11, 14: 0}, mature=True, Mass=5, Life=5, Energy=400)
     parent_dna = parent["DNA"].copy()
     assert run_iteration(w) == 2
-    child = cell(w, 100, MID - 1)  # DNA7=1: favourite direction up
+    child = cell(w, 100, MID - 1)  # DNA7=0x11: favourite direction up
     assert not child["free"] and h.FLAGS_GetIsNew(child)
     assert child["Mass"] == 1 and child["Life"] == 1 and child["EvoTree"] == 1
     assert (child["DNA"][2:] == parent_dna[2:]).all()
     assert child["DNA"][1] == h.BIO_SetCommonDNA(child)
     assert cell(w, 100, MID)["Mass"] == 5  # 5 + 1 food - 1 to the child
     assert cell(w, 100, MID)["Actions"] == 31  # 30 + direction
+
+
+# --- gene 7: where the cell goes (high half), whom it picks (low half) ----------------
+# user decision, 2026-10-16; before, one favourite direction for both
+
+@pytest.mark.parametrize("dna7, goes, picks", [
+    (0x13, 1, 3), (0x42, 4, 2), (0x1F, 1, 1), (0xF3, 3, 3)])   # 15: as the other half
+def test_gene_7_halves(dna7, goes, picks):
+    assert life._likepos(dna7) == (goes, picks)
+
+
+@pytest.mark.parametrize("dna7", [0xFF, 0xF0, 0x0F, 0xFB])
+def test_gene_7_as_the_other_is_the_same_draw(dna7):
+    for k in range(40):
+        seed_rng(1 + (k * 2654435761) % 2147483647)
+        goes, picks = life._likepos(dna7)
+        assert goes == picks and 1 <= goes <= 4
+
+
+def test_gene_7_low_half_picks_the_prey_high_half_places_the_child(w):
+    w.envp[0]["BioMut"] = 0
+    put(w, 100, MID, dna={2: 3, 7: 0x34, 14: 9}, mature=True, Mass=4, Life=4, Energy=50)
+    put(w, 99, MID, dna={2: 0}, Mass=2, Life=2)       # left: where it would go
+    put(w, 101, MID, dna={2: 0}, Mass=2, Life=2)      # right: whom it picks
+    put(w, 200, MID, dna={2: 0, 7: 0x41, 14: 0}, mature=True, Mass=5, Life=5, Energy=400)
+    run_iteration(w)
+    assert cell(w, 101, MID)["free"] and not cell(w, 99, MID)["free"]
+    assert h.FLAGS_GetIsNew(cell(w, 201, MID))        # the child goes right
 
 
 def test_predator_eats_neighbour(w):
@@ -586,7 +694,7 @@ def test_scavengers_eat_a_cell_with_health_under_half_its_mass(w, mass, life, ea
 def test_virus_infects_neighbour(w):
     w.envp[0]["BIOVirusVictimDeathChance"] = 0
     w.envp[0]["BioMut"] = 0
-    put(w, 100, MID, dna={2: 0, 4: 10, 7: 4}, Mass=5, Life=5, Energy=100)
+    put(w, 100, MID, dna={2: 0, 4: 10, 7: 0x44}, Mass=5, Life=5, Energy=100)
     put(w, 101, MID, dna={2: 1, 4: 0}, Mass=4, Life=4)   # survives the 3 Health it costs
     run_iteration(w)
     victim = cell(w, 101, MID)
@@ -597,7 +705,7 @@ def test_virus_infects_neighbour(w):
 
 def test_virus_spares_protected_cell(w):  # bug #8 fixed
     w.envp[0]["BIOVirusVictimDeathChance"] = 0
-    put(w, 100, MID, dna={2: 0, 4: 10, 7: 4}, Mass=5, Life=5, Energy=100)
+    put(w, 100, MID, dna={2: 0, 4: 10, 7: 0x44}, Mass=5, Life=5, Energy=100)
     put(w, 101, MID, dna={2: 1, 4: 0, 13: 2}, Mass=3, Life=3)  # child module 2: anti-virus
     run_iteration(w)
     assert cell(w, 101, MID)["DNA"][4] == 0
@@ -641,18 +749,20 @@ def test_adult_43_extends_the_lifetime_of_slow_metabolism(w, metab, age, past):
 
 
 @pytest.mark.parametrize("alltime, cost", [(0, 9), (54, 7), (58, 12)])
-@pytest.mark.parametrize("age, upkeep", [(0, 1), (5, 2)])
-def test_child_14_mass_upkeep_until_adult(w, alltime, cost, age, upkeep):
-    # not in Delphi (user decision, 2026-09-28): 1 instead of 9 (no module),
-    # round(0.8 * 9) = 7 (54) or 12 (58 up to Mass 10); 2 after the first iteration of
-    # life (user decision, 2026-10-06)
+@pytest.mark.parametrize("mass, upkeep", [(3, 0), (9, 3)])
+def test_child_14_mass_upkeep_until_adult(w, alltime, cost, mass, upkeep):
+    # not in Delphi (user decision, 2026-09-28): free up to Mass 3, then 3 (2026-10-18;
+    # was 1, then 2) instead of 9 (no module), round(0.8 * 9) = 7 (54) or 12 (58 up to
+    # Mass 10); at Mass 3: 3, round(0.8 * 3) = 2 or 12
+    if mass == 3:
+        cost = {9: 3, 7: 2, 12: 12}[cost]
     w.envp[0]["BIOMatureEn"] = 255                   # the young stay young
     at = {8: alltime} if alltime else {}
     for x, mature in ((100, False), (300, True)):
-        put(w, x, MID, dna={2: 1, 13: 14, **at}, mature=mature, Mass=9, Life=9, Energy=40,
-            LifeCount=age)
-        put(w, x + 100, MID, dna={2: 1, **at}, mature=mature, Mass=9, Life=9, Energy=40,
-            LifeCount=age)
+        put(w, x, MID, dna={2: 1, 13: 14, **at}, mature=mature, Mass=mass, Life=mass, Energy=40,
+            LifeCount=5)
+        put(w, x + 100, MID, dna={2: 1, **at}, mature=mature, Mass=mass, Life=mass, Energy=40,
+            LifeCount=5)
     run_iteration(w)
     assert cell(w, 100, MID)["Energy"] - cell(w, 200, MID)["Energy"] == cost - upkeep
     assert cell(w, 300, MID)["Energy"] == cell(w, 400, MID)["Energy"]   # adults pay
@@ -779,8 +889,8 @@ def test_food_attack_keeps_its_actions_after_a_module_attack(w):
     # Actions is only drawn: the zoom shows the food's attack first (user decision, 2026-09-29)
     for seed in range(1, 40):
         seed_rng(seed)
-        # a predator that always hunts (9), and kills (35); DNA 7 = 2: prefers down
-        put(w, 100, MID, dna={1: 7, 2: 3, 7: 2, 14: 9, 15: 35}, mature=True, Mass=10, Life=10, Energy=100)
+        # a predator that always hunts (9), and kills (35); DNA 7 = 0x22: prefers down
+        put(w, 100, MID, dna={1: 7, 2: 3, 7: 0x22, 14: 9, 15: 35}, mature=True, Mass=10, Life=10, Energy=100)
         put(w, 100, MID + 1, dna={1: 8, 2: 0}, Mass=6, Life=6, Energy=200)  # eaten: 35 needs its Energy
         put(w, 100, MID - 1, dna={1: 9, 2: 3}, Mass=4, Life=4, Energy=50)   # killed
         run_iteration(w)
@@ -802,7 +912,8 @@ def test_movement_discount_upkeep(w, module, upkeep):
 
 
 def test_adult_25_eats_own_mass_for_12(w):
-    # BIOEX div 3 + ModEnergy = 8 + 4 (Delphi: BIOEX div 2 + ModEnergy = 16); user decision, 2026-09-27
+    # OWN_MASS_ENERGY + ModEnergy = 8 + 4 (Delphi: BIOEX div 2 + ModEnergy = 16); user decision,
+    # 2026-09-27 (BIOEX div 3 until 2026-10-16)
     a = put(w, 100, MID, dna={2: 1, 14: 25}, mature=True, Mass=8, Life=8, Energy=100)
     b = put(w, 200, MID, dna={2: 1, 14: 49}, mature=True, Mass=8, Life=8, Energy=100)
     w.EnvCO[200, MID] = 0                            # 49 (CO -> O) has nothing to convert
@@ -811,6 +922,18 @@ def test_adult_25_eats_own_mass_for_12(w):
     assert A["Mass"] == B["Mass"] - 1                 # one unit of mass eaten
     # its upkeep is 1 less next iteration, not in this one: the difference is the 12 alone
     assert A["Energy"] - B["Energy"] == 12
+
+
+def test_adult_65_eats_own_mass_for_16_without_food(w):
+    # OWN_MASS_ENERGY_65 + ModEnergy = 12 + 4 (BIOEX div 2 until 2026-10-16)
+    for x, module in ((100, 65), (200, 49)):
+        w.EnvO[x, MID] = 0                           # no food for an O -> CO cell
+        w.EnvCO[x, MID] = 0                          # and nothing for 49 (CO -> O)
+        put(w, x, MID, dna={2: 1, 14: module}, mature=True, Mass=8, Life=8, Energy=100)
+    run_iteration(w)
+    A, B = cell(w, 100, MID), cell(w, 200, MID)
+    assert A["Mass"] == B["Mass"] - 1
+    assert A["Energy"] - B["Energy"] == life.OWN_MASS_ENERGY_65 + int(w.envp[0]["BIOModEnergy"]) == 16
 
 
 @pytest.mark.parametrize("dna, absorbed", [({8: 42}, 2), ({8: 43}, 4), ({8: 44}, 6),
@@ -866,7 +989,7 @@ def test_family_0_counts_only_its_own(w):
 def test_prion_spares_a_cell_with_46_in_either_gene(w):
     # Delphi looked at gene 14 only
     for x, victim in ((100, {15: 46}), (200, {})):
-        put(w, x, MID, dna={1: 7, 2: 1, 7: 4, 14: 46}, mature=True, Mass=10, Life=10, Energy=200)
+        put(w, x, MID, dna={1: 7, 2: 1, 7: 0x44, 14: 46}, mature=True, Mass=10, Life=10, Energy=200)
         # young: its own 46 is asleep
         put(w, x + 1, MID, dna={1: 8, 2: 1, **victim}, Mass=10, Life=10, Energy=100)
     run_iteration(w)
@@ -891,7 +1014,7 @@ def test_gemmation_2_takes_20_only_with_the_mass(w, energy, child_mass):
     w.envp[0]["BioMut"] = 0
     w.envp[0]["BIOBirthEnergy"] = 50
     w.EnvO[100, MID] = 0                                 # not fed: 5 upkeep only
-    put(w, 100, MID, dna={2: 1, 4: 2, 7: 1}, mature=True, Mass=5, Life=5, Energy=energy)
+    put(w, 100, MID, dna={2: 1, 4: 2, 7: 0x11}, mature=True, Mass=5, Life=5, Energy=energy)
     run_iteration(w)
     child, parent = cell(w, 100, MID - 1), cell(w, 100, MID)
     # 60 - 5: the base Energy is 55 * 2 // 3 // 2 = 18, too little for the extra Mass
@@ -929,7 +1052,7 @@ def test_every_kill_leaves_the_attack_flag(w, attacker):
     # the statistics count it on the free place (World cruelty); the scavengers, hell and the
     # virus left none
     w.envp[0]["BIOVirusVictimDeathChance"] = 100
-    A = put(w, 100, MID, dna={2: 1, 7: 4, **attacker}, mature=True, Mass=10, Life=10, Energy=100)
+    A = put(w, 100, MID, dna={2: 1, 7: 0x44, **attacker}, mature=True, Mass=10, Life=10, Energy=100)
     h.FLAGS_SetMemory(A, True)                           # hell (58) kills when it remembers
     put(w, 101, MID, dna={1: 7, 2: 1}, Mass=6, Life=2, Energy=50)   # weak: Health under half
     run_iteration(w)
@@ -955,7 +1078,7 @@ def test_poisoned_neighbour_dies_at_once(w):
         seed_rng(seed)
         for chem in (w.EnvO, w.EnvCO, w.EnvBI):
             chem[1:, 1:] = 10
-        put(w, 100, MID, dna={1: 7, 2: 1, 7: 3, 14: 20}, mature=True, Mass=20, Life=12, Energy=100)
+        put(w, 100, MID, dna={1: 7, 2: 1, 7: 0x33, 14: 20}, mature=True, Mass=20, Life=12, Energy=100)
         put(w, 99, MID, dna={1: 8, 2: 1}, Mass=10, Life=2, Energy=100)
         run_iteration(w)
         if cell(w, 100, MID)["Actions"] == 43:          # 40 + 3: it struck to the left
@@ -1001,7 +1124,7 @@ def test_parasite_bites_a_cell_as_small_as_its_bite(w):
 def test_parasite_takes_health_with_the_mass(w):
     # 57 takes 1 Mass from a neighbour that has had its turn: its Health follows at once
     w.EnvO[99, MID] = 0
-    put(w, 100, MID, dna={1: 7, 2: 1, 7: 3, 14: 57}, mature=True, Mass=10, Life=10, Energy=100)
+    put(w, 100, MID, dna={1: 7, 2: 1, 7: 0x33, 14: 57}, mature=True, Mass=10, Life=10, Energy=100)
     put(w, 99, MID, dna={1: 8, 2: 1}, mature=True, Mass=3, Life=3, Energy=100)
     run_iteration(w)
     V = cell(w, 99, MID)
@@ -1161,6 +1284,30 @@ def test_diffuse_float32_matches_the_scatter_loop(diffuse, is_flow):
     assert env.sum(dtype=np.float64) == pytest.approx(ref.sum(dtype=np.float64), rel=1e-6)
 
 
+@pytest.mark.parametrize("per_mass, energy, code, on", [
+    (2, 51, 38, True), (2, 50, 38, False), (0, 31, 38, True), (2, 101, 39, True),
+    (2, 249, 42, True), (2, 250, 42, False)])
+def test_move_energy_sensors_use_the_cells_own_price(w, per_mass, energy, code, on):
+    # 38..41: Energy > N moves, 42: Energy < 5 moves, at BIOMoveEn + per_mass * Mass (10)
+    # (user decision, 2026-10-16; was BIOMoveEn for all)
+    w.envp[0]["BIOMoveEn"] = 30
+    w.envp[0]["BIOMoveEnForMass"] = per_mass
+    B = put(w, 5, 5, Mass=10, Energy=energy)
+    assert life._sensor_inner(code, B, w.envp[0], False, 0, 50, False, False, 0, False) == on
+
+
+def test_random_params_draw_the_move_price_per_mass():
+    # 0..5, drawn last: the other random parameters stay as they were (2026-10-16)
+    from lifegenes.environment import RandomParams
+    w = World()
+    seen = set()
+    for k in range(60):
+        seed_rng(1 + (k * 2654435761) % 2147483647)
+        RandomParams(w.envp)
+        seen.add(int(w.envp[0]["BIOMoveEnForMass"]))
+    assert seen == {0, 1, 2, 3, 4, 5}
+
+
 def test_random_restart_runs():
     sim = Simulation(seed=21)
     sim.reset_board()  # second world: random parameters
@@ -1239,3 +1386,73 @@ def test_reset_forgets_mass_reference():
     sim.fix_mass()
     sim.reset_board()
     assert sim.MassOld == 0
+
+
+# --- omnivores, food 7..12 (user decision, 2026-10-17) ---------------------------------------
+
+def _omnivore_and_pure(w, omni, pure, memory):
+    """An omnivore at (100, MID) and a cell of food `pure` at (200, MID), the same otherwise,
+    with the same chemicals and Memory flag. Returns both after one iteration."""
+    for x, food in ((100, omni), (200, pure)):
+        w.EnvO[x, MID] = w.EnvCO[x, MID] = w.EnvBI[x, MID] = 10
+        B = put(w, x, MID, dna={2: food}, Mass=3, Life=3, Energy=100)
+        h.FLAGS_SetMemory(B, memory)
+    run_iteration(w)
+    return cell(w, 100, MID), cell(w, 200, MID)
+
+
+@pytest.mark.parametrize("omni, memory, pure", [
+    (7, False, 0), (7, True, 5),      # CO -> O, extra BIOD -> O
+    (8, False, 1), (8, True, 2),      # O -> CO, extra BIOD -> CO
+    (9, False, 2), (9, True, 5),      # BIOD -> CO, extra BIOD -> O
+    (10, False, 5), (10, True, 2),    # BIOD -> O, extra BIOD -> CO
+    (11, False, 2), (11, True, 1),    # BIOD -> CO, extra O -> CO
+    (12, False, 5), (12, True, 0),    # BIOD -> O, extra CO -> O
+])
+def test_an_omnivore_eats_its_main_food_or_with_memory_its_extra_food(w, omni, memory, pure):
+    # as the cell of that food would, for OMNI_MAIN_PCT % of the Energy, or OMNI_EXTRA_PCT
+    from lifegenes.constants import OMNI_EXTRA_PCT, OMNI_MAIN_PCT
+    keep = int(OMNI_EXTRA_PCT[omni - 7]) if memory else OMNI_MAIN_PCT
+    a, b = _omnivore_and_pure(w, omni, pure, memory)
+    P = w.envp[0]
+    gain = {0: P["BIOECO"] * P["EnvSun"][MID], 1: P["BIOEO"], 2: P["BIOEB"], 5: P["BIOEB"]}[pure]
+    e = int(life.pas_round(gain))                                     # metabolism x1
+    assert int(b["Energy"]) - int(a["Energy"]) == e - e * keep // 100
+    assert a["Mass"] == b["Mass"] == 4
+    for chem in (w.EnvO, w.EnvCO, w.EnvBI):                           # the same chemistry
+        assert chem[100, MID] == chem[200, MID]
+
+
+def test_an_omnivore_does_not_try_its_other_food(w):
+    # its main food (O) is gone: no food, though its extra food (BIOD) is there
+    w.EnvO[100, MID] = 0
+    w.EnvBI[100, MID] = 10
+    put(w, 100, MID, dna={2: 8}, Mass=3, Life=3)
+    run_iteration(w)
+    assert cell(w, 100, MID)["Mass"] == 3 and w.EnvBI[100, MID] == 10
+
+
+def test_an_omnivore_needs_both_its_foods_allowed(w):
+    P = w.envp[0]
+    assert all(h.FoodTypeOn(P, f) for f in range(13))
+    assert not h.FoodTypeOn(P, 13) and not h.FoodTypeOn(P, 99)
+    P["DNAFoodTypeOn"][5] = 0                          # BIOD -> O off: 7, 9, 10 and 12 too
+    assert [f for f in range(7, 13) if h.FoodTypeOn(P, f)] == [8, 11]
+    P["DNAFoodTypeOn"][5] = 1
+    P["DNAFoodTypeOn"][7:13] = 0                       # Settings: Omnivores off
+    assert not any(h.FoodTypeOn(P, f) for f in range(7, 13))
+
+
+def test_food_gene_goes_up_to_the_omnivores():
+    from lifegenes.constants import DNAVar
+    assert DNAVar[2] == 12
+
+
+def test_random_params_keep_the_omnivores_on():
+    # Settings can switch them off; a random restart switches them on (2026-10-17)
+    from lifegenes.environment import RandomParams
+    w = World()
+    w.envp[0]["DNAFoodTypeOn"][7:13] = 0
+    seed_rng(5)
+    RandomParams(w.envp)
+    assert list(w.envp[0]["DNAFoodTypeOn"][7:13]) == [1] * 6

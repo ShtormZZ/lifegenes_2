@@ -4,7 +4,9 @@
 // only this look (Delphi's frames, v1, are drawn by the server for its tools).
 //
 // What a cell shows:
-//   size - mass (1 tiny, 10 medium, 20 the largest);  colour - food type, muted;
+//   size - mass (1 tiny, 10 medium, 20 the largest);  colour - food type, muted; an
+//     omnivore: its main food's, and its extra food's on the smaller part, about a third
+//     of the body at the bottom right;
 //   brightness - energy (almost black without it), for the body and everything inside;
 //   membrane - thin while young, thick when adult; redder as health (Life / Mass) drops;
 //     coloured by chemical protection (DNA[6]): CO yellow, O blue, BIOD magenta, CO+O
@@ -56,9 +58,18 @@ const DIRS = [[0, 0], [0, -1], [0, 1], [-1, 0], [1, 0]];
 const FACE_ANGLE = [0, Math.PI, 0, Math.PI / 2, -Math.PI / 2];
 const OPPOSITE = [0, 2, 1, 4, 3];
 
-// Delphi BIOCOLOR_* (food types 0..6, 7 = Doomsday); /api/info sends the same tables
+// Delphi BIOCOLOR_* (food types 0..6), the omnivores 7..12 (2026-10-17) and the Doomsday
+// viruses (13, Delphi's 7); /api/info sends the same tables
 const FOOD_RGB = [[20, 200, 20], [180, 200, 20], [20, 160, 250], [220, 20, 20],
-  [150, 20, 20], [160, 30, 250], [220, 90, 20], [0, 40, 20]];
+  [150, 20, 20], [160, 30, 250], [220, 90, 20], [20, 200, 80], [120, 200, 20], [20, 83, 250],
+  [233, 30, 250], [20, 237, 250], [87, 30, 250], [0, 40, 20]];
+const FOOD_VIRUS = 13;
+// The omnivores 7..12: [main food, extra food] (constants.OMNI_MAIN, OMNI_EXTRA); /api/info
+// sends the same table (user decision, 2026-10-17)
+const OMNI_FIRST = 7;
+const OMNI_FOODS = [[0, 5], [1, 2], [2, 5], [5, 2], [2, 1], [5, 0]];
+// The extra food's part of an omnivore: beyond a chord this far from the centre (radii), ~31 %
+const EXTRA_CUT = 0.3;
 const VIRUS_RGB = [0, 220, 190];
 
 // Chemical protection (DNA[6], LifeThreads Iteration): what from, and whether it is full
@@ -257,6 +268,15 @@ function rgbToHsl([r, g, b]) {
 
 const hsl = (h, s, l, a = 1) => `hsla(${h.toFixed(1)}, ${(s * 100).toFixed(1)}%, ${(l * 100).toFixed(1)}%, ${a})`;
 
+// The body's fill: lit from the top left, darker to the membrane (L: its lightness).
+function bodyGradient(g, m, rq, h, s, L) {
+  const grad = g.createRadialGradient(m - rq * 0.35, m - rq * 0.4, rq * 0.1, m, m, rq);
+  grad.addColorStop(0, hsl(h, s, Math.min(L * 1.35 + 0.06, 0.9)));
+  grad.addColorStop(0.65, hsl(h, s, L));
+  grad.addColorStop(1, hsl(h, s * 0.9, Math.max(L - 0.1, 0.03)));
+  return grad;
+}
+
 // A small deterministic hash: the same cell keeps the same cracks, dots and phase.
 function hash(x, y, k = 0) {
   let n = (x * 374761393 + y * 668265263 + k * 2147483647) | 0;
@@ -278,6 +298,7 @@ export class CellsView {
     this.selected = null;
     this.running = false;
     this.food = FOOD_RGB.map(rgbToHsl);
+    this.omni = OMNI_FOODS;
     this.modules = null;
     this.frameMs = 0; // measured drawing time, for the lab page
     this.period = PERIOD_MS; // between packets, ms: the average of the measured gaps
@@ -292,10 +313,12 @@ export class CellsView {
     this.lastAt = 0; // the gap before the next packet was under the old one
   }
 
-  // colours from /api/info: { food: [[r, g, b] x 8], module: [[r, g, b] ...] }
+  // colours from /api/info: { food: [[r, g, b] x 14], module: [[r, g, b] ...],
+  // omni: [[main, extra] x 6] }
   setPalette(colors) {
     if (colors?.food) this.food = colors.food.map(rgbToHsl);
     if (colors?.module) this.modules = colors.module;
+    if (colors?.omni) this.omni = colors.omni;
     this.sprites.clear();
   }
 
@@ -666,15 +689,30 @@ export class CellsView {
     return S * (0.07 + 0.41 * ((clamp(m, 1, 20) - 1) / 19) ** 0.85);
   }
 
+  // The food whose colour the body has: an omnivore's main food, else its own.
+  colorFood(c) {
+    const pair = this.omni[c.food - OMNI_FIRST];
+    return pair ? pair[0] : Math.min(c.food, FOOD_VIRUS);
+  }
+
   // colour of the body: food hue, muted; lightness from energy
   bodyColor(c) {
     const virus = c.flags & F.VIRUS;
-    const [h, s0] = virus ? rgbToHsl(VIRUS_RGB) : this.food[Math.min(c.food, 7)];
-    let s = s0 * (c.food === 7 ? 0.3 : 0.55);
+    const [h, s0] = virus ? rgbToHsl(VIRUS_RGB) : this.food[this.colorFood(c)];
+    let s = s0 * (c.food === FOOD_VIRUS ? 0.3 : 0.55);
     if (c.flags & F.OLD) s *= 0.55;
     const e = clamp(c.energy / 260, 0, 1);
     const l = L_MIN + (L_MAX - L_MIN) * e ** 0.7; // no energy: almost black
     return [h, s, l];
+  }
+
+  // An omnivore's extra food: [hue, saturation] of the smaller part, muted as the body;
+  // null for the others (and for an omnivore that is a virus: the virus look).
+  extraColor(c) {
+    const pair = this.omni[c.food - OMNI_FIRST];
+    if (!pair || c.flags & F.VIRUS) return null;
+    const [h, s0] = this.food[pair[1]];
+    return [h, s0 * 0.55 * (c.flags & F.OLD ? 0.55 : 1)];
   }
 
   // How bright the inside is (modules, eyes, nucleus): as bright as the body, 1 at the
@@ -696,7 +734,9 @@ export class CellsView {
     const variant = dq > 0 && !virus ? Math.floor(c.seed * 4) : 0; // turns the health lines
     const prot = !virus && PROTECTION[c.prot] ? c.prot : 0;
     const armor = armorOf(c);
-    const key = `${Math.round(h)}|${Math.round(s * 20)}|${lq}|${rq}|${virus ? 1 : 0}|${dq}|${infected ? 1 : 0}|${adult ? 1 : 0}|${variant}|${prot}|${armor}`;
+    const extra = this.extraColor(c);
+    const ex = extra ? `${Math.round(extra[0])}:${Math.round(extra[1] * 20)}` : '';
+    const key = `${Math.round(h)}|${Math.round(s * 20)}|${lq}|${rq}|${virus ? 1 : 0}|${dq}|${infected ? 1 : 0}|${adult ? 1 : 0}|${variant}|${prot}|${armor}|${ex}`;
     let sp = this.sprites.get(key);
     if (sp || !make) return sp;
     const lw = adult ? Math.max(1.5, S * 0.085) : Math.max(0.8, S * 0.03); // young: thin
@@ -710,11 +750,7 @@ export class CellsView {
     const m = size / 2;
     const L = lq / 30;
     if (armor) this.armorSpikes(g, m, rq + lw / 2 + spike, rq * 0.85, armor, L);
-    const grad = g.createRadialGradient(m - rq * 0.35, m - rq * 0.4, rq * 0.1, m, m, rq);
-    grad.addColorStop(0, hsl(h, s, Math.min(L * 1.35 + 0.06, 0.9)));
-    grad.addColorStop(0.65, hsl(h, s, L));
-    grad.addColorStop(1, hsl(h, s * 0.9, Math.max(L - 0.1, 0.03)));
-    g.fillStyle = grad;
+    g.fillStyle = bodyGradient(g, m, rq, h, s, L);
     g.beginPath();
     if (virus) {
       const n = 9;
@@ -727,6 +763,7 @@ export class CellsView {
     } else {
       g.arc(m, m, rq, 0, Math.PI * 2);
       g.fill();
+      if (extra) this.extraPart(g, m, rq, extra, L);
       // health: cracks from the membrane towards the centre
       const d = dq / 10;
       if (dq > 0) this.damageLines(g, m, m, rq, S, d, variant);
@@ -748,6 +785,35 @@ export class CellsView {
     if (this.sprites.size > 6000) this.sprites.clear();
     this.sprites.set(key, sp);
     return sp;
+  }
+
+  // An omnivore's extra food: its colour beyond a chord at EXTRA_CUT radii from the centre,
+  // towards the bottom right (the highlight at the top left stays the main food's), with a
+  // thin darker line between the two parts (user decision, 2026-10-17).
+  extraPart(g, m, rq, [h, s], L) {
+    const u = Math.SQRT1_2;
+    const px = m + rq * EXTRA_CUT * u; // the chord's middle
+    const py = px;
+    const R = rq * 2;
+    g.save();
+    g.beginPath();
+    g.arc(m, m, rq, 0, Math.PI * 2);
+    g.clip();
+    g.fillStyle = bodyGradient(g, m, rq, h, s, L);
+    g.beginPath();
+    g.moveTo(px + R * u, py - R * u);
+    g.lineTo(px - R * u, py + R * u);
+    g.lineTo(px, py + 2 * R * u);
+    g.lineTo(px + 2 * R * u, py);
+    g.closePath();
+    g.fill();
+    g.strokeStyle = hsl(h, s, Math.max(L - 0.12, 0.03), 0.6);
+    g.lineWidth = Math.max(0.6, rq * 0.06);
+    g.beginPath();
+    g.moveTo(px + R * u, py - R * u);
+    g.lineTo(px - R * u, py + R * u);
+    g.stroke();
+    g.restore();
   }
 
   // Protection (armorOf): small spikes all round, from under the body (base at radius
@@ -1242,7 +1308,7 @@ export class CellsView {
     if (!e || now < e.at || now >= e.end) return;
     const p = (now - e.at) / (e.end - e.at);
     const { ctx } = this;
-    const [h, s] = this.food[Math.min(c.food, 7)];
+    const [h, s] = this.food[this.colorFood(c)];
     const col = e.kind === 2 ? 'rgba(225, 80, 70,' : e.kind === 1 ? null : 'rgba(150, 150, 185,';
     const a = 0.6 * (1 - p) ** 2;
     const rr = S * (0.15 + 0.4 * easeOut(p));

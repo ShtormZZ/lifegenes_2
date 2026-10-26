@@ -51,7 +51,8 @@ export const api = {
   control: async (name) => (await request(`/api/control/${name}`, { method: 'POST' })).json(),
   autorestart: (on) => sendJson('/api/autorestart', 'PUT', { on }),
   // Admin, Refresh > SYNC: the world at `fps` and the zoom of every iteration; 0 ends it
-  sync: (fps) => sendJson('/api/sync', 'PUT', { fps }),
+  refresh: (body) => sendJson('/api/refresh', 'PUT', body),
+  quality: (level) => sendJson('/api/quality', 'PUT', { level }),
   cellDetails: () => getJson('/api/cell/details'),
   // Admin sign-in (/admin): { admin, admin_enabled }; the session is an HttpOnly cookie
   me: () => getJson('/api/me'),

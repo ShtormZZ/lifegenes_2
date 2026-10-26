@@ -5,8 +5,9 @@ import pytest
 from lifegenes import helpers as h
 from lifegenes.simulation import Simulation
 from lifegenes.stats import (
-    F_AGE_DEATH, F_BIRTH, F_CELLS, F_DEATH, F_DEATH_BY_ATTACK, F_FOOD, F_MATURE, F_PREDATORS,
-    F_SENSORS, F_VIRUSES, LINE_GRAPHS, PERIODS, DoStatCounts, Stats,
+    F_AGE_DEATH, F_BIRTH, F_CELLS, F_DEATH, F_DEATH_BY_ATTACK, F_FOOD, F_MATURE, F_MOVE_BLOCKED,
+    F_MOVE_DO, F_MOVE_MASS, F_MOVE_PAID, F_MSG_RCVD, F_MSG_SENT, F_OMNI, F_OMNI_EXTRA, F_PREDATORS, F_SENSORS, F_VIRUSES, LINE_GRAPHS, PERIODS,
+    DoStatCounts, Stats,
 )
 from lifegenes.state import World
 
@@ -14,8 +15,9 @@ LABELS = [
     "Content of CO", "Content of O", "Content of biological waste", "Content of biomass",
     "Died", "Born", "Adult cells", "Average height of evo. tree", "Balance Life/Death",
     "Average Mass", "Average Energy", "Average Energy per 1 Mass", "Average Age",
-    "Average Death Age", "Predators", "Viruses", "Number of rescued attacks",
-    "Cells can move", "Cells perform movement", "Sensor usage index", "All mass",
+    "Average Death Age", "Predators", "Omnivores", "Omnivores on main food",
+    "Omnivores on extra food", "Viruses", "Number of rescued attacks",
+    "Cells can move", "Cells moved", "Cells blocked moving", "Sensor usage index", "All mass",
 ]
 
 
@@ -54,6 +56,50 @@ def test_counters():
     assert c[F_DEATH] == 1 and c[F_AGE_DEATH] == 12 and c[F_DEATH_BY_ATTACK] == 1
     food = c[F_FOOD:F_FOOD + 7]
     assert food[3] == 1 and food[5] == 1 and food[0] == 1  # 99 is counted as food 0
+    assert c[F_MOVE_DO] == 0 and c[F_MOVE_BLOCKED] == 0
+
+
+def test_omnivores_are_counted_with_the_food_they_eat_now():
+    # food 7..12, and those with the Memory flag set: on their extra food (2026-10-17)
+    w = small_world()
+    put(w, 1, 1, g2=7)
+    h.FLAGS_SetMemory(put(w, 2, 1, g2=12), True)
+    h.FLAGS_SetMemory(put(w, 3, 1, g2=1), True)          # not an omnivore
+    c = DoStatCounts(w.BioMass, w.EnvO, w.EnvCO, w.EnvBI)
+    assert (c[F_OMNI], c[F_OMNI_EXTRA]) == (2, 1)
+    assert c[F_FOOD + 7] == c[F_FOOD + 12] == c[F_FOOD + 1] == 1
+
+
+def test_move_price_and_messages_are_counted():
+    # the moves made, by what they paid and the movers' Mass; messages sent and received
+    # (2026-10-17)
+    w = small_world()
+    a = put(w, 1, 1)
+    a["NextMovie"], a["MoveCost"], a["Mass"] = 0xF4, 30, 4
+    b = put(w, 2, 1)
+    b["NextMovie"], b["MoveCost"], b["Mass"] = 0xF1, 10, 6
+    put(w, 3, 1)["Messages"] = 0x30                      # sent
+    put(w, 4, 1)["Messages"] = 0x02                      # received
+    put(w, 5, 1)["Messages"] = 0x11                      # both
+    c = DoStatCounts(w.BioMass, w.EnvO, w.EnvCO, w.EnvBI)
+    assert (c[F_MOVE_PAID], c[F_MOVE_MASS]) == (40, 10)
+    assert (c[F_MSG_SENT], c[F_MSG_RCVD]) == (2, 2)
+    st = Stats()
+    w.envp[0]["BIOMoveEn"], w.envp[0]["BIOMoveEnForMass"] = 20, 3
+    st.update(w)
+    g = st.to_json()["graphs"]
+    assert g["move_price"][-1] == 20 + 5 * 3 and g["move_paid"][-1] == 20
+    assert g["msg_sent"][-1] == g["msg_rcvd"][-1] == pytest.approx(2 / 5)
+
+
+def test_moves_made_and_failed_are_counted_apart():
+    # Delphi counted a move that failed as made (user decision, 2026-10-16)
+    w = small_world()
+    put(w, 1, 1)["NextMovie"] = 0xF4                     # moved right
+    put(w, 2, 1)["NextMovie"] = 3                        # wanted to go left: taken
+    put(w, 3, 1)                                         # did not want to move
+    c = DoStatCounts(w.BioMass, w.EnvO, w.EnvCO, w.EnvBI)
+    assert (c[F_MOVE_DO], c[F_MOVE_BLOCKED]) == (1, 1)
 
 
 def test_pages_need_two_samples():
@@ -100,7 +146,7 @@ def test_graph_history_scrolls():
     assert set(np.unique(cells)) == {1.0, 2.0}
     assert cells[-1] == (1.0 if (cap + 4) % 2 == 0 else 2.0)
     js = st.to_json()
-    assert len(js["graphs"]["cells"]) == cap and len(js["graphs"]["food"][0]) == 7
+    assert len(js["graphs"]["cells"]) == cap and len(js["graphs"]["food"][0]) == 8
     assert js["capacity"] == cap == 400              # 20 000 iterations (user decision, 2026-10-05)
 
 
@@ -266,4 +312,4 @@ def test_stats_block_tells_the_periods():
     assert [(p["every"], p["capacity"]) for p in js["periods"]] == list(PERIODS)
     assert js["periods"][0]["its"] == 50 and js["periods"][1]["its"] == 0
     h1 = st.history_json(1)
-    assert h1["period"] == 1 and set(h1["graphs"]) == set(LINE_GRAPHS) | {"mass", "food", "metab"}
+    assert h1["period"] == 1 and set(h1["graphs"]) == set(LINE_GRAPHS) | {"mass", "food", "metab", "omni", "omnifood"}

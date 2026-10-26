@@ -11,12 +11,13 @@ conditions and targets that differed are fixed and missing amounts added
 """
 import base64
 
-from .constants import EnvX, EnvY
+from .constants import (OMNI_EXTRA, OMNI_EXTRA_PCT, OMNI_FIRST, OMNI_LAST, OMNI_MAIN, OMNI_MAIN_PCT,
+                        EnvX, EnvY)
 from .helpers import (BIO_MassUpkeep, DNA_CountAdultModules, DNA_HaveAdultModule,
                       DNA_HaveAlltimeModule, DNA_HaveAlltimeModuleLong, DNA_IsTheSameAllTime,
                       FLAGS_GetAttack, FLAGS_GetIsNew, FLAGS_GetMature, FLAGS_GetMemory,
                       MSG_GetMessageIn, MSG_GetMessageOut)
-from .life import EAT_SHARE, EAT_SHARE_9
+from .life import EAT_SHARE, EAT_SHARE_9, OWN_MASS_ENERGY, OWN_MASS_ENERGY_65
 from .pascal import pas_div, pas_round
 from .render import SCALE, ZOOM, cell_packet
 
@@ -62,11 +63,12 @@ SENSOR_INFO = {
     35: "Energy > 80",
     36: "Energy > 90",
     37: "Energy > 100",
-    38: "Energy > Movement Energy",
-    39: "Energy > 2 * Movement Energy",
-    40: "Energy > 3 * Movement Energy",
-    41: "Energy > 4 * Movement Energy",
-    42: "Energy < 5 * Movement Energy",
+    # its own move price, by its Mass (2026-10-16)
+    38: "Energy > Move price",
+    39: "Energy > 2 * Move price",
+    40: "Energy > 3 * Move price",
+    41: "Energy > 4 * Move price",
+    42: "Energy < 5 * Move price",
     43: "Energy > 5 * Mod Energy",
     44: "Energy < 5 * Mod Energy",
     45: "Energy > Adulthood Energy",
@@ -279,8 +281,8 @@ def _adult_module_text(v, P, mbz, d3):
     me = int(P["BIOModEnergy"])
     bio_def = pas_round(int(P["BioDef"]) / 2.5) & 0xFF  # DefBioAct in Iteration
     adult_en = me * 4 + 25
-    eat_own = int(P["BIOEX"]) // 3 + me       # module 25 (Delphi: BIOEX div 2)
-    eat_own_hungry = int(P["BIOEX"]) // 2 + me  # module 65
+    eat_own = OWN_MASS_ENERGY + me            # module 25
+    eat_own_hungry = OWN_MASS_ENERGY_65 + me  # module 65
     texts = {
         0: "No",
         1: f"Generates extra Energy by Light (+ {me} Energy per every Light more than 6)",
@@ -428,6 +430,9 @@ def _alltime_module_text(v, P):
         return "Shock resistance -50% Shock, -8 Energy"
     if 46 <= v <= 50:
         price = int(P["BIOMoveEn"]) - (v - 45)  # Delphi: (v - 45) * 2 (2026-09-30)
+        per_mass = int(P["BIOMoveEnForMass"])   # 2026-10-16
+        if per_mass:
+            price = f"{price} + {per_mass} per 1 Mass"
         upkeep = "no upkeep" if v == 46 else f"-{v - 46} Energy per iteration"
         return f"Movement Energy discount. Movement price {price} Energy per movement, {upkeep}"
     if v == 51:
@@ -461,6 +466,31 @@ def _alltime_module_text(v, P):
 _FOOD = {0: "CO", 1: "O", 2: "BIOD", 5: "BIOD"}
 _FOOD_TO = {0: "O", 1: "CO", 2: "CO", 5: "O"}
 _FOOD_ENERGY = {0: "BIOECO", 1: "BIOEO", 2: "BIOEB", 5: "BIOEB"}
+FOOD_CYCLE = {0: "CO -> O", 1: "O -> CO", 2: "BIOD -> CO", 5: "BIOD -> O"}
+
+
+def _meal(v, P, mbz, tmp, keep=100):
+    """What food 0, 1, 2 or 5 takes and gives; `keep`: the % of the Energy an omnivore
+    keeps (user decision, 2026-10-17)."""
+    light = " per 1 Light" if v == 0 else ""
+    gain = pas_round(int(P[_FOOD_ENERGY[v]]) * mbz)
+    less = f", -{100 - keep}%" if keep < 100 else ""
+    return f"{tmp}{_FOOD[v]} -> {tmp - 1}{_FOOD_TO[v]} + 1 Mass ( +{gain} Energy{light}{less})"
+
+
+def omnivore_foods(v):
+    """(main food, extra food, % of the Energy kept from each) of omnivore food type v."""
+    k = v - OMNI_FIRST
+    return int(OMNI_MAIN[k]), int(OMNI_EXTRA[k]), OMNI_MAIN_PCT, int(OMNI_EXTRA_PCT[k])
+
+
+def food_now(B):
+    """Which food an omnivore eats now: the extra one while its Memory flag is set."""
+    v = int(B["DNA"][2])
+    if not OMNI_FIRST <= v <= OMNI_LAST:
+        return ""
+    main, extra, _, _ = omnivore_foods(v)
+    return f"Extra: {FOOD_CYCLE[extra]}" if FLAGS_GetMemory(B) else f"Main: {FOOD_CYCLE[main]}"
 
 _REPRODUCTION = {
     # 2, 8: the 20 Energy only with the Mass (user decision, 2026-10-01)
@@ -482,16 +512,25 @@ _CHEMICAL = {
     8: "Full O,CO (-12 Energy)", 9: "Full BIOD (-12 Energy)", 10: "Full O,CO,BIOD (-20 Energy)",
 }
 
+# A half of gene 7 (life._like_one); 15 takes the other half's (user decision, 2026-10-16)
 _DIRECTION = {
     0: "Random", 1: "Up", 2: "Down", 3: "Left", 4: "Right", 5: "Up or down", 6: "Up or left",
     7: "Up or right", 8: "Down or left", 9: "Down or right", 10: "Left or right",
     11: "Random (except right)", 12: "Random (except left)", 13: "Random (except down)",
-    14: "Random (except up)", 15: "Up (preferred) or down", 16: "Up (preferred) or left",
-    17: "Up (preferred) or right", 18: "Down (preferred) or up", 19: "Down (preferred) or left",
-    20: "Down (preferred) or right", 21: "Left (preferred) or up", 22: "Left (preferred) or down",
-    23: "Left (preferred) or right", 24: "Right (preferred) or up", 25: "Right (preferred) or down",
-    26: "Right (preferred) or left",
+    14: "Random (except up)", 15: "As the other",
 }
+
+
+def direction_halves(v):
+    """Gene 7: (where the cell goes, whom it picks), each a _DIRECTION text."""
+    hi, lo = v >> 4, v & 0x0F
+    if hi == 15 and lo == 15:
+        return "Random, as it picks", "Random, as it goes"
+    if hi == 15:
+        return f"{_DIRECTION[lo]}, as it picks", _DIRECTION[lo]
+    if lo == 15:
+        return _DIRECTION[hi], f"{_DIRECTION[hi]}, as it goes"
+    return _DIRECTION[hi], _DIRECTION[lo]
 
 _CHILD = {
     0: "No", 1: "Predator and poison resistance (-1 Energy per 1 Mass)",
@@ -508,8 +547,8 @@ _CHILD = {
     12: "Movement Energy discount (-10 Movement Energy, -2 Energy)",
     13: ("+5 CO,O, +3 BIOD chemical resistance, -3 Movement Energy, +2 to Shock absorption "
          "(-10 Energy)"),
-    # not in Delphi; 2 after the first iteration (user decision, 2026-10-06; was 1)
-    14: ("Mass maintenance for 1 Energy in the first iteration, then 2 until adult, all-time "
+    # not in Delphi; free up to Mass 3, then 3 (user decision, 2026-10-18; was 1, then 2)
+    14: ("Mass maintenance free up to Mass 3, then 3 Energy until adult, all-time "
          "modules 54-58 included"),
     # 15, 16: not in Delphi (user decision, 2026-09-29)
     15: "Collective defence (+2 to Shock absorption per nearby friendly cell)",
@@ -527,7 +566,7 @@ _MOVE_TO = {
     5: "go to random position", 6: "go to random position (except right)",
     7: "go to random position (except left)", 8: "go to random position (except down)",
     9: "go to random position (except up)",
-    10: "change direction every 4 iterations of life",
+    10: "go on as it went while the way is free, else to free position (favorite) (-3 Energy)",
     11: "go to free position (up) (-3 Energy)", 12: "go to free position (down) (-3 Energy)",
     13: "go to free position (left) (-3 Energy)", 14: "go to free position (right) (-3 Energy)",
     15: "go to free position (favorite) (-3 Energy)",
@@ -558,9 +597,11 @@ def GetTxt(B, P, n, title=False):
         out = _adult_module_text(v, P, mbz, dna[3])
     elif n == 2:
         if v in _FOOD:
-            light = " per 1 Light" if v == 0 else ""
-            gain = pas_round(int(P[_FOOD_ENERGY[v]]) * mbz)
-            out = f"{tmp}{_FOOD[v]} -> {tmp - 1}{_FOOD_TO[v]} + 1 Mass ( +{gain} Energy{light})"
+            out = _meal(v, P, mbz, tmp)
+        elif OMNI_FIRST <= v <= OMNI_LAST:
+            main, extra, keep_main, keep_extra = omnivore_foods(v)
+            out = (f"Omnivore: {_meal(main, P, mbz, tmp, keep_main)}; if it has something to "
+                   f"remember: {_meal(extra, P, mbz, tmp, keep_extra)}")
         elif v in (3, 6):
             # a share of the victim's Energy; the prey fights back (user decision, 2026-10-15)
             gain = f"+{_share(dna[3])}% of the victim's Energy"
@@ -593,7 +634,8 @@ def GetTxt(B, P, n, title=False):
     elif n == 6:
         out = _CHEMICAL.get(v, "")
     elif n == 7:
-        out = _DIRECTION.get(v, "")
+        goes, picks = direction_halves(v)
+        out = f"Goes: {goes}; picks: {picks}"
     elif n in (8, 9):
         out = _alltime_module_text(v, P)
     elif n == 10:
@@ -602,7 +644,7 @@ def GetTxt(B, P, n, title=False):
         out = GetDecision2Info(v)
     elif n == 12:
         shed_from = int(P["BIOMatureAge"]) * 2  # 2026-10-05
-        eat = int(P["BIOEX"]) // 3
+        eat = OWN_MASS_ENERGY
         s3 = GetSensorInfo(dna[23])
         cond = {1: f"If {s3}", 4: f"If {s3}", 7: f"If {s3}", 13: f"If {s3}"}
         for k in (2, 5, 11, 14):
@@ -875,6 +917,7 @@ def cell_info_form(world, x, y):
 
     nm = int(B["NextMovie"])
     move = txt(17)
+    move_price = int(P["BIOMoveEn"]) + max(int(B["Mass"]), 0) * int(P["BIOMoveEnForMass"])
     comm_on = (dna[19] & 0x0F) > 0
     return {
         "x": x, "y": y, "title": "Current Cell Info",
@@ -885,7 +928,7 @@ def cell_info_form(world, x, y):
                     field("Energy", int(B["Energy"])), field("Evolution", int(B["EvoTree"])),
                     field("Health", int(B["Life"])),
                 ], "flags": [
-                    flag("Movement performed", nm > 0),
+                    flag("Movement performed", nm >= 0xF0),   # 2026-10-16: not when it failed
                     flag("Target cell is not free", 0 < nm < 5),
                     flag("Message sent", MSG_GetMessageOut(B) > 0),
                     flag("Message received", MSG_GetMessageIn(B) > 0),
@@ -896,11 +939,15 @@ def cell_info_form(world, x, y):
                 {"title": "Global Cell Stats", "fields": [
                     field("Metabolism", txt(3)), field("Max. Age", d_age),
                     field("Min. Temp.", min_temp), field("Primary food type", txt(2)),
+                    field("Omnivore eats now", food_now(B)),
                     field("Unconditional Energy consumption - child", e_child),
                     field("Unconditional Energy consumption - adult", e_adult),
                     field("Current Mass Energy consumption", e_mass),
                 ]},
-                {"title": "Favorite direction", "fields": [field("Favorite direction", txt(7))]},
+                {"title": "Favorite direction", "fields": [
+                    field("Where it goes", direction_halves(dna[7])[0]),
+                    field("Whom it picks", direction_halves(dna[7])[1]),
+                ]},
             ]},
             {"title": "Additional modules", "groups": [
                 {"title": "Additional modules", "fields": [
@@ -922,6 +969,8 @@ def cell_info_form(world, x, y):
                 {"title": "Movement", "fields": [
                     field("Condition", move),
                     field("Direction choice", txt(18) if move != "No" else None),
+                    # before the discounts (2026-10-16)
+                    field("Move price", move_price if move != "No" else None),
                 ]},
                 {"title": "Communications", "fields": [
                     # Delphi bug #26 (fixed): the channel was shown even without

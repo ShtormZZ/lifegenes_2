@@ -36,12 +36,10 @@ def main():
     snap = np.zeros((EnvX + 1, EnvY + 1), SNAP_DTYPE)
     rows = np.zeros((EnvY + 1, 2), np.float32)
     world_pic = np.zeros((EnvX, EnvY, 3), np.uint8)
-    # the world view keeps trails of the last iterations, so draw after each of them
-    for _ in range(args.its):
-        sim.iterate(1)
-        ExtractSnapshot(snap, w.BioMass, w.EnvO, w.EnvCO, w.EnvBI)
-        ExtractRows(rows, w.envp)
-        VisualizeSmall(world_pic, snap, rows, args.view, int(sim.stats.cur[F_EVO_MAX]))
+    sim.iterate(args.its)
+    ExtractSnapshot(snap, w.BioMass, w.EnvO, w.EnvCO, w.EnvBI)
+    ExtractRows(rows, w.envp)
+    VisualizeSmall(world_pic, snap, rows, args.view, int(sim.stats.cur[F_EVO_MAX]))
     if args.zoom:
         v = View()
         x, y = (int(c) for c in args.zoom.split(","))

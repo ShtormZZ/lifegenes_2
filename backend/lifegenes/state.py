@@ -22,6 +22,8 @@ BIO_DTYPE = np.dtype([
     ("Energy", np.int16),
     ("EvoTree", np.uint16),
     ("NextMovie", np.uint8),
+    ("MoveCost", np.int16),      # the Energy its move took: 3/4 comes back if it fails; kept
+                                 # after a move until its next turn (stats: Move price)
     ("Messages", np.uint8),      # high nibble MsgOut, low nibble MsgIn
     ("Actions", np.uint8),
     ("DNA", np.uint8, (DNAMax + 1,)),
@@ -42,13 +44,13 @@ ENVP_DTYPE = np.dtype([
     ("BIOECO", np.uint8),
     ("BIOEO", np.uint8),
     ("BIOEB", np.uint8),
-    ("BIOEX", np.uint8),
     ("BIOLifeAdd", np.uint8),
     ("BIOStoreEn", np.uint8),
     ("BIOMatureAge", np.uint8),
     ("BIOModEnergy", np.uint8),
     ("BIOMatureEn", np.uint8),
     ("BIOMoveEn", np.uint8),
+    ("BIOMoveEnForMass", np.uint8),  # a move costs this much more per 1 Mass (2026-10-16)
     ("isDev", np.bool_),
     ("EnvSun", np.float32, (EnvY + 1,)),
     ("EnvTemp", np.float32, (EnvY + 1,)),
@@ -76,7 +78,7 @@ ENVP_DTYPE = np.dtype([
     ("isDiffusion", np.bool_),
     ("DiffON", np.uint8, (4,)),          # [1..3], bool
     ("Gravity", np.uint8),
-    ("DNAFoodTypeOn", np.uint8, (7,)),   # [0..6], bool
+    ("DNAFoodTypeOn", np.uint8, (13,)),  # [0..12], bool (7..12, the omnivores, 2026-10-17)
     ("BIOVirusLifeDec", np.uint8),
     ("BIOVirusEnergyDec", np.uint8),
     ("BIOVirusVictimLifeDec", np.uint8),
