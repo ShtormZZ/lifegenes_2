@@ -4,6 +4,14 @@ LifeGenes releases, newest first.
 
 The page shows the version from `backend/lifegenes/VERSION` beside the logo and in About. `/api/info` returns it too. For a new release, add a section here and update `VERSION`. The `test_changelog_matches_version` test checks that they agree. Before 0.3.0, LifeGenes was a port of a Delphi program.
 
+## [0.3.15] — 2026-12-23
+
+### Current Cell Info
+
+- **Details takes a snapshot when you open it.** The title shows the iteration. All five tabs keep the same cell and values even if the cell moves, divides, becomes infected or dies. The simulation and Current Cell panel continue as usual. Reopen Details for a new snapshot or, if the cell has died, its last saved state.
+- Fixed black squares in **Current condition** and **Modules** when opening Details after death or visiting a tab for the first time after the cell died.
+- Large cells now fit inside both Details pictures, with room for eyes, spikes, tentacles and weapons. The labels in Modules follow the scaled drawing.
+
 ## [0.3.14] — 2026-10-26
 
 ### Decisions and sensors

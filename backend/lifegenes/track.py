@@ -1,6 +1,6 @@
-"""The selected cell is followed (user decision, 2026-10-27): the Current Cell panel and
-window stay with the cell it shows as it moves, divides or gets infected, and when it dies
-they keep its last state. A selected point with no cell stays a point.
+"""The Current Cell panel follows a selected cell as it moves, divides or gets infected.
+When it dies, save its last state for the panel and for future openings of Details.
+An already open Details window keeps its own snapshot. An empty point stays a point.
 
 After each iteration (`follow`, under the engine lock) the cell is looked for where it can
 be: a cell moves at most one place a turn, and the one that came from its place says so

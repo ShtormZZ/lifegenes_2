@@ -5,10 +5,11 @@ import pytest
 
 from lifegenes import cellform as cf
 from lifegenes import helpers as h
-from lifegenes import life
+from lifegenes import life, track
 from lifegenes.constants import EnvY
 from lifegenes.environment import ReCalcDNAConsts, ReCalcEnv, set_default_params
 from lifegenes.pascal import seed_rng
+from lifegenes.render import View
 from lifegenes.state import World
 
 from test_life import put
@@ -76,6 +77,36 @@ def test_five_tabs(w):
     pictures = blocks(d, "picture")
     assert pictures[0]["labels"] is None and pictures[1]["labels"]["body"]
     assert pictures[0]["view"]["header"]["w"] == 3          # the cell with its neighbours
+
+
+def test_details_snapshot_survives_death_and_replacement(w):
+    w.Its = 42
+    cell = put(w, 5, 5, Mass=6, Life=6)
+    v = View()
+    v.select(5, 5)
+    track.start(v, w)
+    opened = form(w)
+
+    def last_state(x, y):
+        return None, form(w, x, y)
+
+    w.Its = 43
+    cell["Mass"] = 7
+    track.follow(v, w, last_state)
+    latest = form(w)
+    assert opened["its"] == 42 and field(opened, "Mass") == "6"
+    assert latest["its"] == 43 and field(latest, "Mass") == "7"
+    assert blocks(opened, "picture") != blocks(latest, "picture")
+
+    w.Its = 44
+    h.BIO_EraseCell(cell)
+    track.follow(v, w, last_state)
+    w.Its = 60
+    put(w, 5, 5, Mass=1)
+    saved = v.cell_dead[1]
+    assert saved["its"] == 44 and field(saved, "Mass") == "7"
+    assert blocks(saved, "picture") == blocks(latest, "picture")
+    assert field(opened, "Mass") == "6"
 
 
 def test_state_and_costs(w):

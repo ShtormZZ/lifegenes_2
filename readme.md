@@ -38,7 +38,7 @@ Press **F** to switch between full-screen zoom and the world map. Right-click th
 ![The 1,458 × 844 world colored by food type and mass, with a close-up of the marked area on the right](docs/images/world.png)
 
 - **Find a colony.** Switch to **Biology view (genome)**. Cells with the same combination of feeding, reproduction, metabolism and module genes share a color.
-- **Follow a cell.** Click it in the zoom window and turn on **Follow**. Open **Details** to inspect its modules, decisions and energy budget.
+- **Follow a cell.** Click it in the zoom window and turn on **Follow**. Open **Details** to inspect its modules, decisions and energy budget at the iteration shown in the title. Reopen it for a fresh snapshot.
 - **Run an experiment.** In **Settings → Biology (3)**, enable **Disable messages**. Cells still pay to send signals, but neighbors stop receiving them. Watch **Global Info → Graphs → Messages** to compare senders and receivers. Statistics update every 50 iterations.
 
 <details>

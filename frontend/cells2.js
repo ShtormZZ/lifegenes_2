@@ -305,6 +305,7 @@ export class CellsView {
     this.omni = OMNI_FOODS;
     this.modules = null;
     this.frameMs = 0; // measured drawing time, for the lab page
+    this.detail = false; // Current Cell Info: fit the selected cell inside its frame
     // the cell upright (going down), its modules still and not breathing: for the labelled
     // picture of the Current Cell Info window (anatomyParts)
     this.anatomy = false;
@@ -390,6 +391,8 @@ export class CellsView {
       if (!(flags & F.ALIVE) && !(flags & F.NEW) && !(ev & EV.DIED)) continue;
       const lx = i % w;
       const ly = (i - lx) / w;
+      // In Details the border contributes to the background only.
+      if (this.detail && (lx !== 1 || ly !== 1)) continue;
       const c = {
         lx, ly, flags, ev,
         food: bytes[o + O_FOOD],
@@ -646,17 +649,18 @@ export class CellsView {
     const { ctx, canvas, packet } = this;
     if (!packet) return;
     const inner = packet.w - 2;
-    const S = canvas.width / inner; // cell size in canvas pixels
+    const step = canvas.width / inner; // distance between cell centres in canvas pixels
+    const S = this.detail && this.cells.length ? this.detailSize(this.cells[0], step) : step;
     const age = now - this.t0;
     ctx.save();
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
     // square cells from the top; the last row may be cut by the canvas
-    ctx.drawImage(this.bg, 1, 1, inner, packet.h - 2, 0, 0, canvas.width, (packet.h - 2) * S);
+    ctx.drawImage(this.bg, 1, 1, inner, packet.h - 2, 0, 0, canvas.width, (packet.h - 2) * step);
 
     // cell centre of window cell (lx, ly); lx, ly = 1 is the first inside the border
-    const cx = (lx) => (lx - 0.5) * S;
-    const cy = (ly) => (ly - 0.5) * S;
+    const cx = (lx) => (lx - 0.5) * step;
+    const cy = (ly) => (ly - 0.5) * step;
 
     // under the cells: glows and birth trails
     for (const c of this.cells) {
@@ -706,6 +710,17 @@ export class CellsView {
   // mass 1: tiny, 10: medium, 20 and more: the largest (m: the mass from sizeAt)
   bodyRadius(m, S) {
     return S * (0.07 + 0.41 * ((clamp(m, 1, 20) - 1) / 19) ** 0.85);
+  }
+
+  // Keep a margin around the eyes and membrane, allowing for breathing in Current
+  // condition. Long weapons and tentacles need more room. Small cells keep their size.
+  detailSize(c, frame) {
+    const r = this.bodyRadius(c.mass, 1) * (this.anatomy ? 1 : 1.035);
+    let reach = r * 1.2;
+    if (armorOf(c)) reach = Math.max(reach, r * 1.16 + 0.065);
+    if (c.collective) reach = Math.max(reach, r * 1.38 + 0.065);
+    if (c.weapons.length) reach = Math.max(reach, r * 1.5 + 0.065);
+    return frame * Math.min(1, 0.45 / reach);
   }
 
   // The food whose colour the body has: an omnivore's main food, else its own.
@@ -1354,10 +1369,11 @@ export class CellsView {
     const pk = this.packet;
     const c = this.cells.find((o) => o.lx === 1 && o.ly === 1 && o.flags & F.ALIVE);
     if (!pk || !c) return [];
-    const S = this.canvas.width / (pk.w - 2);
+    const frame = this.canvas.width / (pk.w - 2);
+    const S = this.detail ? this.detailSize(c, frame) : frame;
     const css = this.canvas.clientWidth / this.canvas.width;
-    const x = 0.5 * S;
-    const y = 0.5 * S;
+    const x = 0.5 * frame;
+    const y = 0.5 * frame;
     const r = this.bodyRadius(clamp(c.mass, 1, 20), S);
     const virus = Boolean(c.flags & F.VIRUS);
     const parts = [];

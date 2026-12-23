@@ -1092,11 +1092,15 @@ def _logic_tab(d):
 
 
 def cell_info_form(world, x, y):
-    """The Current Cell Info window for world cell (x, y), None if no cell lives there."""
+    """Snapshot for one opening of Details, or None if the position is empty.
+
+    Record the iteration here so a saved snapshot keeps the time of death even
+    when the user opens Details much later (user decision, 2026-12-23).
+    """
     if not (0 < x <= EnvX and 0 < y <= EnvY) or world.BioMass[x, y]["free"]:
         return None
     d = _Decoded(world, x, y)
-    return {"x": x, "y": y, "title": "Current Cell Info", "tabs": [
+    return {"x": x, "y": y, "its": int(world.Its), "title": "Current Cell Info", "tabs": [
         _condition_tab(world, d), _global_tab(d), _energy_tab(d), _modules_tab(world, d),
         _logic_tab(d),
     ]}

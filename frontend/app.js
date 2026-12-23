@@ -280,14 +280,12 @@ function onMessage(msg) {
     renderLive();
   } else if (msg.type === 'me') {
     const changed = me && (me.cell?.x !== msg.cell?.x || me.cell?.y !== msg.cell?.y);
-    const cellChanged = JSON.stringify(me?.cell) !== JSON.stringify(msg.cell);
     me = msg;
     renderLive();
     // the open zoom marks the selection with its packets (header.sel), in step with the
     // followed cell
     if (!msg.cell || !msg.view?.zoom.open) zoomView.setSelected(msg.cell);
     if (changed) redrawStill(); // the selection mark is drawn here, over the picture
-    if (cellChanged) liveCellDialog();
   } else if (msg.type === 'stats') {
     const next = mergeStats(msg.stats);
     if (next) renderStats(next);
@@ -1280,21 +1278,13 @@ function renderTrack(node, track) {
 
 $('cell-close').addEventListener('click', () => live.send({ type: 'deselect' }));
 
-// Details window: the Current Cell Info (cellform.py), five tabs of blocks (picture,
-// fields, flags, bars, ledger, modules). While open it follows the cell as the panel does
-// (track.py): it reloads when the panel changes, at most once a second, keeping its tab,
-// scroll and pictures. Its pictures are drawn like the zoom (cells2.js) and run only
-// while their tab shows.
+// Details takes one snapshot per opening (user decision, 2026-12-23).
+// The panel keeps following the cell independently of the five tabs.
 const cellDialog = $('cell-dialog');
-const CELL_DIALOG_REFRESH_MS = 1000;
+let openingCellDialog = false;
 let cellTab = 0;
-let cellTabs = null; // { buttons, panels, titles } of the shown details
-let cellPictures = []; // [{ view, data, fig, panel, items, fresh }] of the shown details
-let cellPicturePool = null; // while the details are rebuilt: the old pictures, reused
-let cellDetailsText = null; // the details shown, as JSON: an unchanged reload does nothing
-let cellDetailsDead = false; // they are the last state of a cell that has died: still
-let cellDialogTimer = null;
-let cellDialogAt = 0;
+let cellTabs = null; // { buttons, panels } of the shown details
+const cellPictures = []; // [{ view, data, fig, panel, items }]
 const SVG_NS = 'http://www.w3.org/2000/svg';
 // The colours of the swatches: what the cell is drawn with (cells2.js), and for what it
 // does not show, the temperature and the Shock (the shock resistance modules' colour)
@@ -1320,17 +1310,9 @@ function swatch(color, round = false) {
 }
 
 // All tabs are built at once and stacked (.tab-stack), so the window keeps one size.
-// `update`: the same window with newer details: the tab and the scroll stay, and so do
-// the pictures (their packets change).
-function renderCellDialog(details, update = false) {
-  const titles = details.tabs.map((tab) => tab.title).join('\n');
-  update = update && cellDialog.open && cellTabs?.titles === titles;
-  const scroll = $('cell-dialog-body').scrollTop;
-  if (update) cellPicturePool = cellPictures;
-  else stopCellPictures();
-  cellPictures = [];
-  cellDetailsDead = Boolean(details.track?.dead);
-  $('cell-dialog-title').textContent = `${details.title} (${details.x}, ${details.y})`;
+function renderCellDialog(details) {
+  $('cell-dialog-title').textContent =
+    `${details.title} (${details.x}, ${details.y}) · Iteration ${fmt.format(details.its)}`;
   renderTrack($('cell-dialog-track'), details.track);
   cellTab = Math.min(cellTab, details.tabs.length - 1);
   const buttons = details.tabs.map((tab, i) => {
@@ -1351,39 +1333,37 @@ function renderCellDialog(details, update = false) {
   });
   const stack = el('div', 'tab-stack');
   stack.append(...panels);
-  for (const p of cellPicturePool ?? []) p.view.stop(); // no longer there
-  cellPicturePool = null;
   $('cell-tabs').replaceChildren(...buttons);
   $('cell-dialog-body').replaceChildren(stack);
-  cellTabs = { buttons, panels, titles };
-  selectCellTab(cellTab, update ? scroll : 0);
-  if (update) startCellPictures();
+  cellTabs = { buttons, panels };
+  cellDialog.showModal();
+  // Both canvases now have their final sizes, including the hidden tab. update()
+  // schedules a frame, so draw once before stopping any animation (even after death).
+  for (const p of cellPictures) {
+    const { header, cells } = p.data.view;
+    p.view.update(header, Uint8Array.from(atob(cells), (ch) => ch.charCodeAt(0)));
+    p.view.draw(performance.now());
+    if (p.data.labels) layoutAnatomy(p);
+    p.animate = !p.data.labels && !details.track?.dead;
+  }
+  selectCellTab(cellTab);
 }
 
-function selectCellTab(index, scroll = 0) {
+function selectCellTab(index) {
   cellTab = index;
   cellTabs.buttons.forEach((btn, i) => btn.setAttribute('aria-selected', String(i === index)));
   cellTabs.panels.forEach((panel, i) => panel.classList.toggle('tab-off', i !== index));
-  $('cell-dialog-body').scrollTop = scroll;
-  runCellPictures();
+  $('cell-dialog-body').scrollTop = 0;
+  for (const p of cellPictures) {
+    if (p.animate && p.panel === cellTabs.panels[index]) p.view.start();
+    else p.view.stop();
+  }
 }
 
 // The cell enlarged; with labels (the Modules tab), upright and still, its parts named on
 // both sides with lines to them.
 function cellPicture(block, panel) {
   const labelled = Boolean(block.labels);
-  const old = cellPicturePool?.shift();
-  if (old && Boolean(old.data.labels) === labelled) {
-    old.fresh = old.data.view.cells !== block.view.cells
-      || old.data.view.header.x0 !== block.view.header.x0
-      || old.data.view.header.y0 !== block.view.header.y0
-      || JSON.stringify(old.data.labels) !== JSON.stringify(block.labels);
-    old.data = block;
-    old.panel = panel;
-    cellPictures.push(old);
-    return old.fig;
-  }
-  if (old) old.view.stop();
   const fig = el('figure', labelled ? 'cell-figure cell-anatomy' : 'cell-figure');
   const canvas = el('canvas', 'cell-big');
   canvas.setAttribute('role', 'img');
@@ -1399,37 +1379,11 @@ function cellPicture(block, panel) {
     fig.append(canvas);
   }
   const view = new CellsView(canvas);
+  view.detail = true;
   view.anatomy = labelled;
   if (info) view.setPalette(info.colors);
-  cellPictures.push({ view, data: block, fig, panel, items: [], fresh: true });
+  cellPictures.push({ view, data: block, fig, panel, items: [], animate: false });
   return fig;
-}
-
-// After the window opens (the canvases have their sizes) or its details change: the new
-// packets, then the labels.
-function startCellPictures() {
-  for (const p of cellPictures) {
-    if (!p.fresh) continue;
-    p.fresh = false;
-    const { header, cells } = p.data.view;
-    p.view.update(header, Uint8Array.from(atob(cells), (ch) => ch.charCodeAt(0)));
-    if (p.data.labels) layoutAnatomy(p);
-  }
-  runCellPictures();
-}
-
-// Only the pictures of the tab shown are drawn, and none of a cell that has died.
-function runCellPictures() {
-  for (const p of cellPictures) {
-    if (!p.view.packet) continue;
-    if (cellDetailsDead || p.panel.classList.contains('tab-off') || !cellDialog.open) p.view.stop();
-    else p.view.start();
-  }
-}
-
-function stopCellPictures() {
-  for (const p of cellPictures) p.view.stop();
-  cellPictures = [];
 }
 
 // The labels of the parts the picture shows (CellsView.anatomyParts): those on its left
@@ -1608,50 +1562,26 @@ const CELL_BLOCKS = {
 };
 
 async function openCellDialog() {
+  if (openingCellDialog || cellDialog.open) return;
+  openingCellDialog = true;
   let details;
   try {
     details = await api.cellDetails();
   } catch (e) {
     messageBox('Current Cell Info', 'The selected point has no living cell right now.');
     return;
+  } finally {
+    openingCellDialog = false;
   }
-  cellDetailsText = JSON.stringify(details);
-  cellDialogAt = performance.now();
   renderCellDialog(details);
-  if (!cellDialog.open) cellDialog.showModal();
-  startCellPictures();
-}
-
-// The panel has changed: reload the open window, at most once a second.
-function liveCellDialog() {
-  if (!cellDialog.open || cellDialogTimer) return;
-  const wait = Math.max(0, cellDialogAt + CELL_DIALOG_REFRESH_MS - performance.now());
-  cellDialogTimer = setTimeout(reloadCellDialog, wait);
-}
-
-async function reloadCellDialog() {
-  cellDialogTimer = null;
-  if (!cellDialog.open) return;
-  cellDialogAt = performance.now();
-  let details;
-  try {
-    details = await api.cellDetails();
-  } catch (e) {
-    return; // no cell at the selected point now: the window keeps what it shows
-  }
-  const text = JSON.stringify(details);
-  if (!cellDialog.open || text === cellDetailsText) return;
-  cellDetailsText = text;
-  renderCellDialog(details, true);
 }
 
 $('cell-details').addEventListener('click', openCellDialog);
 $('cell-dialog-close').addEventListener('click', () => cellDialog.close());
 cellDialog.addEventListener('close', () => {
-  clearTimeout(cellDialogTimer);
-  cellDialogTimer = null;
-  cellDetailsText = null;
-  stopCellPictures();
+  for (const p of cellPictures) p.view.stop();
+  cellPictures.length = 0;
+  cellTabs = null;
 });
 
 // --- Settings window (Delphi: ParamsForm, "World settings") -------------------------
