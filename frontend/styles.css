@@ -174,6 +174,7 @@ svg { width: 18px; height: 18px; flex: none; }
 }
 .zoom-head .btn { background: transparent; border-color: transparent; color: #fff; }
 .zoom-head .btn:hover { background: rgb(255 255 255 / 15%); }
+.zoom-head .btn[aria-pressed="true"] { background: rgb(255 255 255 / 30%); }
 /* The zoom window over the world picture */
 .zoom-box {
   position: absolute; box-sizing: border-box; border: 1.5px solid rgb(255 255 255 / 90%);
@@ -241,6 +242,14 @@ body.zoom-full .side-panel .side-body { overflow: auto; min-height: 0; }
 .env-item b { font-size: 13px; color: var(--text); font-variant-numeric: tabular-nums; }
 .env-tinted, .env-tinted b { color: #1f2937; } /* pastel backgrounds from the server */
 .cell-free { margin-top: 14px; }
+/* what has become of the followed cell (track.py); once it has died its last state stays */
+.cell-track {
+  margin: 0 0 10px; padding: 5px 8px; border-radius: 8px; font-size: 12px;
+  background: var(--accent-soft); color: var(--text);
+}
+.cell-track.is-dead { background: var(--danger-soft); color: var(--danger); }
+.dialog-head .cell-track { margin: 0; }
+#cell-info.is-dead .cell-view { filter: grayscale(0.8) brightness(0.8); }
 .cell-view {
   display: block; width: 112px; height: 112px; margin: 14px auto 0;
   border-radius: 10px; border: 1px solid var(--border); background: #000;
@@ -355,7 +364,7 @@ dialog::backdrop { background: rgb(0 0 0 / 45%); }
 #msgbox-text { white-space: pre-line; }   /* keep the line breaks of About */
 
 /* Current Cell Info window */
-dialog.cell-dialog { width: min(760px, calc(100vw - 32px)); max-height: calc(100vh - 48px); display: none; flex-direction: column; }
+dialog.cell-dialog { width: min(900px, calc(100vw - 32px)); max-height: calc(100vh - 48px); display: none; flex-direction: column; }
 dialog.cell-dialog[open] { display: flex; }
 .dialog-head { display: flex; flex-direction: column; gap: 10px; margin-bottom: 12px; }
 .tabs { display: flex; gap: 4px; flex-wrap: wrap; border-bottom: 1px solid var(--border); }
@@ -375,7 +384,67 @@ dialog.cell-dialog[open] { display: flex; }
 .cell-fields { display: grid; grid-template-columns: minmax(140px, max-content) 1fr; gap: 4px 14px; font-size: 13px; }
 .cell-fields dt { color: var(--muted); }
 .cell-fields dd { margin: 0; overflow-wrap: anywhere; }
-.cell-fields dd.dim { opacity: .5; }
+.cell-fields dd.dim, .cell-fields dt.dim { opacity: .5; }
+/* a tab: its blocks in two columns where they fit; the balance, the module list and the
+   labelled picture across */
+/* align-content: the tabs share one grid cell (.tab-stack); a shorter tab must not stretch its rows */
+.cell-tab { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); gap: 4px 28px; align-items: start; align-content: start; }
+.cell-tab > .ledger, .cell-tab > .module-list, .cell-tab > .cell-anatomy { grid-column: 1 / -1; }
+.cell-note { display: block; font-size: 11px; color: var(--muted); line-height: 1.35; }
+.swatch {
+  display: inline-block; width: 10px; height: 10px; margin-right: 6px; vertical-align: -1px;
+  border-radius: 3px; border: 1px solid rgb(0 0 0 / 25%);
+}
+.swatch-round { width: 16px; height: 16px; border-radius: 50%; margin: 2px 0 0; flex: none; }
+.swatch-none { background: transparent; border: 1px dashed var(--border); }
+.cell-figure { margin: 0 0 14px; display: flex; justify-content: center; }
+.cell-big, .anatomy-pic canvas {
+  display: block; width: 200px; height: 200px; border-radius: 12px; border: 1px solid var(--border); background: #000;
+}
+.cell-bars { margin-bottom: 14px; }
+.bar-energy i { background: #eab308; }
+.bar-age i { background: var(--muted); }
+/* the labelled picture: names left and right, lines to the parts (app.js drawAnatomyLines) */
+.cell-anatomy { position: relative; display: grid; grid-template-columns: 1fr auto 1fr; gap: 28px; align-items: center; }
+.anatomy-pic canvas { width: 240px; height: 240px; }
+.anatomy-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; font-size: 12px; }
+.anatomy-list li { display: flex; gap: 6px; align-items: baseline; }
+.anatomy-left li { flex-direction: row-reverse; text-align: right; }
+.anatomy-num {
+  flex: none; min-width: 16px; height: 16px; border-radius: 8px; background: var(--surface-2);
+  color: var(--muted); font-size: 10px; font-weight: 600; text-align: center; line-height: 16px;
+}
+.anatomy-lines { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; }
+.anatomy-line { fill: none; stroke: var(--muted); stroke-width: 1; opacity: .8; }
+.anatomy-point { fill: #fff; stroke: #000; stroke-width: 1; }
+.anatomy-dot { fill: var(--accent); stroke: #000; stroke-width: 1; }
+.anatomy-dot-num { fill: #fff; font-size: 10px; font-weight: 700; text-anchor: middle; }
+.cell-anatomy.narrow { grid-template-columns: 1fr; justify-items: center; gap: 12px; }
+.cell-anatomy.narrow .anatomy-pic { order: -1; }
+.cell-anatomy.narrow .anatomy-list { width: 100%; }
+.cell-anatomy.narrow .anatomy-left li { flex-direction: row; text-align: left; }
+/* Energy balance */
+.ledger .cell-group { margin-bottom: 18px; }
+.ledger-row {
+  display: grid; grid-template-columns: 1fr auto; gap: 0 16px; padding: 4px 0;
+  border-bottom: 1px solid var(--border); font-size: 13px;
+}
+.ledger-amount { font-variant-numeric: tabular-nums; font-weight: 600; text-align: right; }
+.ledger-gene { margin-left: 8px; font-size: 11px; color: var(--muted); }
+.ledger-note { grid-column: 1 / -1; font-size: 11px; color: var(--muted); }
+.ledger-event, .ledger-off { color: var(--muted); }
+.ledger-event .ledger-amount, .ledger-off .ledger-amount { font-weight: 400; }
+.ledger-total { margin-bottom: 8px; padding: 6px 12px; border-radius: 10px; background: var(--surface-2); }
+.ledger-total .ledger-row:last-child { border-bottom: 0; }
+.ledger-plus .ledger-amount { color: var(--accent); }
+.ledger-minus .ledger-amount { color: var(--danger); }
+/* Modules */
+.module-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(380px, 100%), 1fr)); gap: 10px 20px; }
+.module-item { display: flex; gap: 10px; align-items: flex-start; font-size: 13px; }
+.module-item p { margin: 2px 0 0; }
+.module-item.off { opacity: .5; }
+.module-head { display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: baseline; }
+.module-head small { color: var(--muted); font-size: 11px; }
 .cell-flags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .cell-flags span { padding: 2px 8px; border-radius: 999px; font-size: 12px; background: var(--surface-2); color: var(--muted); }
 .cell-flags span.on { background: var(--accent-soft); color: var(--accent); }

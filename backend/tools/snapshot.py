@@ -16,7 +16,6 @@ from lifegenes.constants import EnvX, EnvY
 from lifegenes.render import (PicH, PicW, SNAP_DTYPE, WORLD_MODES, Downsample,
                               ExtractRows, ExtractSnapshot, View, VisualizeSmall)
 from lifegenes.simulation import Simulation
-from lifegenes.stats import F_EVO_MAX
 
 
 def main():
@@ -39,7 +38,7 @@ def main():
     sim.iterate(args.its)
     ExtractSnapshot(snap, w.BioMass, w.EnvO, w.EnvCO, w.EnvBI)
     ExtractRows(rows, w.envp)
-    VisualizeSmall(world_pic, snap, rows, args.view, int(sim.stats.cur[F_EVO_MAX]))
+    VisualizeSmall(world_pic, snap, rows, args.view)
     if args.zoom:
         v = View()
         x, y = (int(c) for c in args.zoom.split(","))

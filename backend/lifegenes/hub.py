@@ -296,7 +296,7 @@ class Session:
                 st = await asyncio.to_thread(e.view_click, self.cid, x, y, button)
             elif kind == "zoom":
                 conv = {"open": bool, "mode": int, "x0": int, "y0": int, "vis": str, "rows": int,
-                        "scale": int, "cols": int}
+                        "scale": int, "cols": int, "follow": bool}
                 args = {k: f(msg[k]) for k, f in conv.items() if msg.get(k) is not None}
                 st = await asyncio.to_thread(e.set_zoom, self.cid, **args)
             elif kind == "zoom_click":

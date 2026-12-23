@@ -52,9 +52,9 @@ def rows(world):
     return r
 
 
-def world_view(world, subtype, p=None, evo_max=10):
+def world_view(world, subtype, p=None):
     p = wpic() if p is None else p
-    R.VisualizeSmall(p, snapshot(world), rows(world), subtype, evo_max)
+    R.VisualizeSmall(p, snapshot(world), rows(world), subtype)
     return p
 
 
@@ -236,9 +236,9 @@ def test_all_modes_at_once_match_one_by_one():
     pics[:] = rnd.integers(0, 256, pics.shape, np.uint8)   # old pictures, drawn over
     expected = pics.copy()
     r = rows(sim.world)
-    R.VisualizeAll(pics, snap, r, 7)
+    R.VisualizeAll(pics, snap, r)
     for m in range(R.N_WORLD_MODES):
-        R.VisualizeSmall(expected[m], snap, r, m, 7)
+        R.VisualizeSmall(expected[m], snap, r, m)
         assert np.array_equal(pics[m], expected[m]), R.WORLD_MODES[m]
 
 
@@ -256,14 +256,30 @@ def test_snapshot_keeps_what_the_world_view_reads(w):
     assert (S["EnvBI"], S["EnvCO"], S["EnvO"]) == (10, 10, 10)
 
 
-def test_evolution_view_before_first_stat(w):
-    # Delphi bug #20 (fixed): EvolutionMax = 0 divided by zero
+def test_evolution_view_scale_spans_the_living_cells(w):
+    # a colour scale from the 1st to the 99th percentile of EvoTree (user decision,
+    # 2026-10-26; was one blue relative to the largest)
+    for k in range(100):
+        put(w, 10 + k, 20, EvoTree=10 + k % 21)        # 10..30
+    put(w, 5, 5, EvoTree=10)
+    put(w, 7, 7, EvoTree=30)
+    put(w, 9, 9, EvoTree=20)
+    put(w, 11, 11, EvoTree=500)                        # a far branch: no darker rest
+    put(w, 13, 13, EvoTree=1)
+    assert R.WorldNorm(snapshot(w))[2:] == (10, 30)
+    p = world_view(w, 6)
+    lut = [tuple(int(c) for c in R.EVO_LUT[k]) for k in (0, 127, 255)]
+    assert px(p, 5, 5) == px(p, 13, 13) == lut[0]     # the oldest end, and below it
+    assert px(p, 9, 9) == lut[1]
+    assert px(p, 7, 7) == px(p, 11, 11) == lut[2]     # the newest end, and above it
+    assert len(set(lut)) == 3 and min(max(c) for c in R.EVO_LUT) >= R.CELL_MIN_BRIGHT
+
+
+def test_evolution_view_of_alike_cells(w):
+    # Delphi bug #20 (fixed): a division by zero; here all the heights are one
     put(w, 5, 5, EvoTree=3)
-    p = world_view(w, 6, evo_max=0)
-    assert px(p, 5, 5) == (100 // 4, 100 // 3, 100)
-    p = world_view(w, 6, evo_max=6)
-    tt = 3 * 155 // 6 + 100                            # from 100 over the background
-    assert px(p, 5, 5) == (tt // 4, tt // 3, tt)
+    assert R.WorldNorm(snapshot(w))[2:] == (3, 3)
+    assert px(world_view(w, 6), 5, 5) == tuple(int(c) for c in R.EVO_LUT[128])
 
 
 def test_sensor_view_does_not_wrap(w):
@@ -417,7 +433,7 @@ def test_starts_with_the_zoom_on_the_logo():
     st = v.state()
     assert st["world"] == {"mode": 0, "name": "Environment view"}
     assert st["zoom"] == {"open": True, "mode": 0, "name": "Fast motion", "vis": "v2", "x0": 23, "y0": 5,
-                          "w": 24, "h": 28, "scale": 1, "frames": 2}
+                          "w": 24, "h": 28, "scale": 1, "frames": 2, "follow": False}
 
 
 def test_right_click_centres_the_zoom_window():

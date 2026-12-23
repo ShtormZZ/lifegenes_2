@@ -40,6 +40,11 @@ def _group(title, *fields):
 # TrackBar4 positions 0..5: 0 means 0.001, otherwise Position * 0.01 (TrackBar4Change).
 DIFF_VALUES = [0.001, 0.01, 0.02, 0.03, 0.04, 0.05]
 
+# Restart the world with random parameters after this many iterations (user decision,
+# 2026-10-27)
+RESTART_AFTER = [(0, "Never"), (100_000, "100 000"), (500_000, "500 000"),
+                 (1_000_000, "1 000 000")]
+
 _ON = [True]
 _SEASON = dict(when={"key": "isSeason", "values": _ON}, hide=True)
 _DIFFUSION = dict(when={"key": "isDiffusion", "values": _ON})
@@ -114,7 +119,9 @@ SCHEMA = [
                _range("BIOMoveEnForMass", "Energy consumption for 1 turn per 1 Mass", 0, 5)),
     ]},
     {"title": "Biology (3)", "groups": [
-        _group(None, _check("isViruses", "Allow Viruses")),
+        _group(None, _check("isViruses", "Allow Viruses"),
+               _check("NoMessages", "Disable messages"),
+               _choice("RestartAfter", "Restart the world after, iterations", RESTART_AFTER)),
         _group("Food types",
                _check("DNAFoodTypeOn_0", "CO -> O", readonly=True),
                _check("DNAFoodTypeOn_1", "O -> CO"),

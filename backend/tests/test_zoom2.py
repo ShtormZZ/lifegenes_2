@@ -80,9 +80,9 @@ def test_sensor_codes_match_the_cell_info():
 
 
 def test_sensors_count_the_enabled_ones(w):
-    put(w, XW + 1, YW + 1, dna={21: 5, 22: 0, 23: 189, 24: 203})     # 5 and 203
-    put(w, XW + 3, YW + 1, dna={21: 1, 22: 100, 23: 150, 24: 191})
-    put(w, XW + 5, YW + 1, dna={21: 0, 22: 204, 23: 255, 24: 188})
+    put(w, XW + 1, YW + 1, dna={21: 5, 22: 0, 23: 201, 24: 200})     # 5 and 200
+    put(w, XW + 3, YW + 1, dna={21: 1, 22: 100, 23: 150, 24: 188})
+    put(w, XW + 5, YW + 1, dna={21: 0, 22: 204, 23: 255, 24: 201})
     p = packet(w)
     assert [int(p[1, x]["sensors"]) for x in (1, 3, 5)] == [2, 4, 0]
 

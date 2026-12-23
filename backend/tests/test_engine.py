@@ -2,7 +2,7 @@ import time
 
 import pytest
 
-from lifegenes.constants import EnvY
+from lifegenes.constants import EnvX, EnvY
 from lifegenes.engine import Engine
 from lifegenes.render import ZoomH, ZoomW
 
@@ -173,8 +173,109 @@ def test_cell_details_of_a_live_cell(engine):
     engine.view_click(C, int(xs[0]) // 2, int(ys[0]) // 2, "left")
     engine.set_inspect(C, False)
     d = engine.cell_details(C)
-    assert (d["x"] - 1) // 2 == xs[0] // 2 and len(d["tabs"]) == 4
+    assert (d["x"] - 1) // 2 == xs[0] // 2 and len(d["tabs"]) == 5
     engine.clear_cell(C)
+
+
+def test_the_selected_cell_is_followed(engine):
+    # user decision, 2026-10-27: the panel stays with its cell, and keeps its last state
+    # once it has died
+    B = engine.sim.world.BioMass
+    xs, ys = (~B["free"][1:, 1:]).nonzero()
+    i = len(xs) // 2                              # away from the edges of the world
+    x, y = int(xs[i]) + 1, int(ys[i]) + 1
+    engine.set_zoom(C, open=True, x0=x - 3, y0=y - 3)
+    engine.zoom_click(C, 2 * 11, 2 * 11)
+    st = engine.status(C)
+    assert (st["cell"]["x"], st["cell"]["y"]) == (x, y) and st["cell"]["track"]["following"]
+    dead = None
+    for _ in range(60):
+        engine.command("step")
+        st = engine.status(C)
+        cx, cy = st["cell"]["x"], st["cell"]["y"]
+        if st["cell"]["track"]["dead"]:
+            if dead is None:
+                dead = st["cell"]
+            assert st["cell"] == dead and engine.cell_details(C)["track"]["dead"]
+            continue
+        assert st["cell"]["cell"] is not None and not B[cx, cy]["free"]
+        assert min(abs(cx - x), EnvX - abs(cx - x)) + abs(cy - y) <= 1   # one place a turn
+        assert engine.cell_details(C)["x"] == cx
+        x, y = cx, cy
+    engine.clear_cell(C)
+    assert engine.status(C)["cell"] is None
+
+
+def test_restart_after_makes_a_random_world(engine):
+    # Settings > Restart the world after (user decision, 2026-10-27): the Its of a long
+    # run is set by hand, the setting is the smallest choice
+    engine.apply_settings({"RestartAfter": 100_000})
+    with engine._lock:
+        engine.sim.world.Its = 99_999
+        engine.sim.random_par_do = False          # as after a restart with these parameters
+    engine.command("step")
+    st = engine.status(C)
+    assert st["its"] == 0 and st["message"] == "World restarted after 100 000 iterations"
+    assert st["indicators"]["restart_after"] == 100_000     # random parameters keep it
+    engine.apply_settings({"RestartAfter": 0})
+    engine.command("step")
+    assert engine.status(C)["its"] == 1
+
+
+def test_doomsday_comes_before_the_restart(engine):
+    # 2000 iterations before Restart the world after (user decision, 2026-10-27)
+    engine.apply_settings({"RestartAfter": 100_000})
+    with engine._lock:
+        engine.sim.world.Its = 97_999
+    engine.command("step")
+    st = engine.status(C)
+    assert st["its"] == 98_000 and st["message"] == "DOOMSDAY"
+    assert (engine.sim.world.BioMass["DNA"][..., 2] == 99).sum() > 100
+    engine.command("step")
+    assert engine.status(C)["message"] != "DOOMSDAY"
+    engine.apply_settings({"RestartAfter": 0})
+
+
+def test_the_world_cools_down_before_the_restart(engine):
+    # light and temperature -1 every 100 iterations from 1000 before Restart the world
+    # after (user decision, 2026-10-27)
+    engine.apply_settings({"RestartAfter": 100_000, "Sun_Up": 10, "Sun_Down": 0,
+                           "Temp_Up": 30, "Temp_Down": 10})
+    P = engine.sim.world.envp[0]
+    for its in (98_998, 99_050):                    # not yet; between the steps
+        with engine._lock:
+            engine.sim.world.Its = its
+        engine.command("step")
+        assert (P["Sun_Up"], P["Temp_Up"]) == (10, 30)
+    with engine._lock:
+        engine.sim.world.Its = 99_099
+        season = P["SeasonCurr"]
+    top = float(P["EnvTemp"][1])
+    engine.command("step")
+    assert engine.status(C)["message"] == "The world is cooling down"
+    assert (P["Sun_Up"], P["Sun_Down"], P["Temp_Up"], P["Temp_Down"]) == (9, 0, 29, 9)
+    assert P["SeasonCurr"] == season + 1 or not P["isSeason"]   # one season step, not two
+    assert float(P["EnvTemp"][1]) < top
+    engine.apply_settings({"RestartAfter": 0})
+
+
+def test_the_world_cools_down_after_the_doomsday_button(engine):
+    # from 1000 iterations after it, as before a restart, but nothing restarts
+    # (user decision, 2026-10-27)
+    engine.apply_settings({"RestartAfter": 0, "Sun_Up": 10, "Temp_Up": 30})
+    P = engine.sim.world.envp[0]
+    with engine._lock:
+        engine.sim.world.Its = 5000
+    engine.command("doomsday")
+    # Its is set by hand: only the steps to 6000, 6100 and 6900 (of ten) are taken
+    for its, sun in ((5998, 10), (5999, 9), (6050, 9), (6099, 8), (6899, 7), (6999, 7)):
+        with engine._lock:
+            engine.sim.world.Its = its
+        engine.command("step")
+        assert (P["Sun_Up"], P["Temp_Up"]) == (sun, 20 + sun), its
+    assert engine.status(C)["its"] == 7000
+    engine.command("restart")                       # a new world forgets it
+    assert engine._doom_end == 0
 
 
 def test_view_survives_running(engine):

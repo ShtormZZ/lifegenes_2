@@ -457,6 +457,31 @@ def test_messages_reach_same_channel_only(w):
     assert h.MSG_GetMessageIn(cell(w, 10, 11)) == 0
 
 
+def test_disabled_messages_are_not_delivered(w):
+    # "Disable messages" (user decision, 2026-10-26)
+    w.envp[0]["NoMessages"] = True
+    B = put(w, 10, 10, dna={20: 5})
+    h.MSG_SetMessageOut(B, 7)
+    put(w, 10, 9, dna={20: 5})
+    life.LifeMove(w.BioMass, w.envp, *WHOLE, 1)
+    assert h.MSG_GetMessageIn(cell(w, 10, 9)) == 0
+
+
+def test_disabled_messages_are_still_sent_and_paid_for(w):
+    energy = []
+    for off in (False, True):
+        w.envp[0]["NoMessages"] = off
+        for chem in (w.EnvO, w.EnvCO, w.EnvBI):
+            chem[1:, 1:] = 10
+        seed_rng(5)
+        put(w, 10, 10, mature=True, Mass=5, Life=5, Energy=150, dna={19: (6 << 4) | 1, 20: 5})
+        run_iteration(w)
+        B = cell(w, 10, 10)
+        assert h.MSG_GetMessageOut(B) == 6
+        energy.append(int(B["Energy"]))
+    assert energy[0] == energy[1]
+
+
 # --- iteration scenarios ------------------------------------------------------------
 
 def test_producer_feeds_and_matures(w):
@@ -703,6 +728,18 @@ def test_virus_infects_neighbour(w):
     assert victim["Actions"] == 52
 
 
+def test_doomsday_virus_always_infects(w):
+    # its victim never dies at once (user decision, 2026-10-27); an ordinary virus kills it
+    w.envp[0]["BIOVirusVictimDeathChance"] = 100
+    for x, food in ((100, 99), (200, 0)):
+        put(w, x, MID, dna={2: food, 4: 10, 7: 0x44}, Mass=5, Life=5, Energy=100)
+        put(w, x + 1, MID, dna={2: 1, 4: 0}, Mass=5, Life=4)   # not full Health: no fight
+    run_iteration(w)
+    victim = cell(w, 101, MID)
+    assert not victim["free"] and victim["DNA"][4] == 10 and victim["DNA"][2] == 99
+    assert cell(w, 201, MID)["free"]
+
+
 def test_virus_spares_protected_cell(w):  # bug #8 fixed
     w.envp[0]["BIOVirusVictimDeathChance"] = 0
     put(w, 100, MID, dna={2: 0, 4: 10, 7: 0x44}, Mass=5, Life=5, Energy=100)
@@ -911,6 +948,21 @@ def test_movement_discount_upkeep(w, module, upkeep):
     assert cell(w, 200, MID)["Energy"] - cell(w, 100, MID)["Energy"] == upkeep
 
 
+@pytest.mark.parametrize("module", [46, 47, 48, 49, 50])
+def test_movement_discount_is_a_share_of_the_price(w, module):
+    # 46..50: 10..50 % off the move price, rounded down (user decision, 2026-10-27; was 1..5)
+    _, paid, price = _moves(w, False, mass=9)
+    for x in (100, 101, 200):
+        w.BioMass[x, MID]["free"] = True
+    w.envp[0]["BIOBirthEnergy"] = 5000
+    for x, genes in ((100, {8: module, 17: 0x11, 18: 0x40}), (200, {8: module})):
+        put(w, x, MID, dna={2: 1, **genes}, mature=True, Mass=9, Life=9, Energy=400)
+    run_iteration(w)
+    life.LifeMove(w.BioMass, w.envp, *WHOLE, 1)
+    pct = (module - 45) * 10
+    assert int(cell(w, 200, MID)["Energy"]) - int(cell(w, 101, MID)["Energy"]) == price - price * pct // 100
+
+
 def test_adult_25_eats_own_mass_for_12(w):
     # OWN_MASS_ENERGY + ModEnergy = 8 + 4 (Delphi: BIOEX div 2 + ModEnergy = 16); user decision,
     # 2026-09-27 (BIOEX div 3 until 2026-10-16)
@@ -975,10 +1027,11 @@ def test_iteration_reset_clears_new_flag(w):
 # cell at x = 100 acts on it.
 
 def test_family_0_counts_only_its_own(w):
-    # sensor 196 (no friendly cell around) of a cell of family 0: kin 0 meant "any family"
+    # sensor 193 (no friendly cell around; 196 until 2026-10-26) of a cell of family 0: kin
+    # 0 meant "any family"
     for x, neighbour in ((100, 7), (200, 0)):
         # gene 16 = 1: Memory keeps the value of Sensor 1
-        put(w, x, MID, dna={1: 0, 2: 1, 16: 1, 21: 196}, Mass=5, Life=5, Energy=100)
+        put(w, x, MID, dna={1: 0, 2: 1, 16: 1, 21: 193}, Mass=5, Life=5, Energy=100)
         put(w, x, MID - 1, dna={1: neighbour, 2: 1}, Mass=2, Life=2, Energy=100)
     run_iteration(w)
     assert h.FLAGS_GetMemory(cell(w, 100, MID))          # a stranger is not a friend
@@ -1456,3 +1509,30 @@ def test_random_params_keep_the_omnivores_on():
     seed_rng(5)
     RandomParams(w.envp)
     assert list(w.envp[0]["DNAFoodTypeOn"][7:13]) == [1] * 6
+
+
+def test_a_decision_on_disabled_sensors_does_not_fire(w):
+    # Memory (gene 16 = 5) keeps Decision 1, NOT(SENSOR3): true before with sensor 3
+    # disabled, never now (user decision, 2026-10-26); with sensor 3 on (no food): false
+    # when the cell has food, so the NOT is true
+    for x, s3 in ((100, 0), (200, 2)):                  # 2: Has Fed
+        w.EnvO[x, MID] = 10
+        put(w, x, MID, dna={2: 1, 10: 4 | 128, 16: 5, 23: s3}, Mass=5, Life=5, Energy=100)
+    run_iteration(w)
+    assert not h.FLAGS_GetMemory(cell(w, 100, MID))
+    assert not h.FLAGS_GetMemory(cell(w, 200, MID))    # it has fed: NOT(true)
+    w.EnvO[200, MID] = 0                                 # no food now: NOT(false)
+    put(w, 200, MID, dna={2: 1, 10: 4 | 128, 16: 5, 23: 2}, Mass=5, Life=5, Energy=100)
+    run_iteration(w)
+    assert h.FLAGS_GetMemory(cell(w, 200, MID))
+
+
+def test_sensor_86_is_true_after_giving_birth(w):
+    # set by the reproduction for the rest of the turn: Memory (gene 16 = 1) keeps it
+    w.envp[0]["BIOBirthEnergy"] = 50
+    for x, energy in ((100, 400), (200, 20)):            # gives birth, cannot
+        put(w, x, MID, dna={2: 1, 4: 0, 16: 1, 21: 86}, mature=True, Mass=8, Life=8,
+            Energy=energy)
+    run_iteration(w)
+    assert h.FLAGS_GetMemory(cell(w, 100, MID))
+    assert not h.FLAGS_GetMemory(cell(w, 200, MID))

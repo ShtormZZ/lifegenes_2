@@ -39,7 +39,6 @@ class WorldFrames:
         self.its = 0                  # the iteration `pics` show
         self._snap = np.zeros((EnvX + 1, EnvY + 1), SNAP_DTYPE)
         self._rows = np.zeros((EnvY + 1, 2), np.float32)   # light, temperature
-        self._snap_evo = 0
         self._snap_its = 0
         self._cond = threading.Condition()   # guards the snapshot handover and `version`
         self._busy = False            # a snapshot waits for the render thread or is drawn
@@ -60,7 +59,7 @@ class WorldFrames:
             self._cond.notify_all()
         self._thread.join(timeout)
 
-    def submit(self, world, evolution_max):
+    def submit(self, world):
         """Hand over the world as it is now. The caller holds the engine lock, so the
         world is between iterations. Returns False if the render thread was busy."""
         with self._cond:
@@ -69,7 +68,6 @@ class WorldFrames:
                 return False
             ExtractSnapshot(self._snap, world.BioMass, world.EnvO, world.EnvCO, world.EnvBI)
             ExtractRows(self._rows, world.envp)
-            self._snap_evo = int(evolution_max)
             self._snap_its = int(world.Its)
             self._busy = True
             self._pending = False
@@ -110,7 +108,7 @@ class WorldFrames:
             try:
                 with self._pics_lock:
                     t = time.perf_counter()
-                    VisualizeAll(self.pics, self._snap, self._rows, self._snap_evo)
+                    VisualizeAll(self.pics, self._snap, self._rows)
                     if self._perf is not None:
                         self._perf.add_draw(time.perf_counter() - t)
                     self.its = self._snap_its

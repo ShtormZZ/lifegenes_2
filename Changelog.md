@@ -1,432 +1,464 @@
 # Changelog
 
-Изменения LifeGenes по версиям, новые сверху.
+LifeGenes releases, newest first.
 
-Версия лежит в `backend/lifegenes/VERSION`. Её показывает страница (рядом с логотипом и в окне About) и отдаёт `/api/info`. Выпуская новую версию, добавьте её раздел сюда и поменяйте `VERSION` — тест `test_changelog_matches_version` сверяет их. До версии 0.3.0 проект был портом Delphi-программы; как порт отличался от неё, подробно описано в `docs/delphi-bugs.md` (архив).
+The page shows the version from `backend/lifegenes/VERSION` beside the logo and in About. `/api/info` returns it too. For a new release, add a section here and update `VERSION`. The `test_changelog_matches_version` test checks that they agree. Before 0.3.0, LifeGenes was a port of a Delphi program.
+
+## [0.3.14] — 2026-10-26
+
+### Decisions and sensors
+
+- **A decision that references only disabled sensors never fires**, even with NOT, Memory or a message. Previously, a disabled sensor returned false, so `NOT(SENSOR3)` was always true with sensor 3 disabled. Decisions with at least one referenced sensor enabled and those with no sensor inputs at all (Memory or messages alone) work as before. This affects both decisions wherever they control movement and direction (genes 17 and 18), communication (19), the emergency module (12) or Memory (16). Current Cell marks the affected gene 10 or 11 with “never: its sensors are disabled”.
+- Removed unused sensor codes 188–190. They always returned false but cost 2 energy per turn. Neighbor sensors (Biology around, Friendly, Collective and Predators around) moved from 191–203 to 188–200. Sensor genes now range from 0 to 200.
+
+### Current Cell Info
+
+- **Details now has five tabs.**
+  - **Current condition** shows a close-up of the cell as it appears in the zoom view, bars for health, energy (up to Mass × StoreEn), age and maturity, plus the cell's age, mass, energy, health, evolution tree height, family and life stage. It records movement, blocked moves, messages sent and received with their strength, attacks, infection, Memory, old age and low health in the last iteration. The local substances, light and temperature include warnings for concentrations above the cell's defenses and temperatures below its minimum.
+  - **Global parameters** shows metabolism, food and base lifespan by metabolism, with individual modifiers (all-time 1–20 and adult 6, 7, 17, 18, 30, 42, 43 and 8) and the total. Defenses match the colors on the cell (yellow for CO, blue for O, purple for BIOD, bone for predators, turquoise for viruses and green for poison). It also shows minimum temperature, shock absorption, current shock and its causes, health per turn, reproduction type, mass at maturity, each adjustment to the energy required for birth, the cost and the offspring's energy.
+  - **Energy balance** lists income above expenses, with gene numbers. Regular entries at the current location appear in the normal text color and add up to “Balance per turn now”. Gray entries are excluded. They cover events (moving, looking for space, messaging, giving birth, maturing, attacks, emergency responses and random effects) and unmet conditions such as missing food, immaturity or a lack of neighbors.
+  - **Modules** shows a full-size, upright cell with stationary parts. Labels identify the body (food), secondary food region of an omnivore, membrane, spikes, tentacles, child, adult and all-time modules, Memory nucleus, eyes and weapons. Lines connect the labels to the parts. Narrow screens use a numbered list below the image. Each module (child, two adult, two all-time and emergency) has a color, short name and description. Inactive ones appear dimmed, including child modules in adults, adult modules in young cells and duplicate all-time modules.
+  - **Logic and movement** covers sensors and their costs, Decisions 1 and 2, memory, movement conditions, direction, preferred directions, base and discounted move costs by mass, and communication (channel, condition, strength, sent and received messages).
+- `cellform.py` follows the calculations in `Iteration`. A test compares recurring energy balance with actual changes in energy across 400 randomly generated lone-cell scenarios.
+- Widened the window to 900 px. Energy balance replaces the old Unconditional Energy consumption fields. Max. Age now applies adult modules only to adults and includes modules 17, 18, 30 and 42.
+- **Current Cell and Details follow the selected cell.** Previously the selection stayed at the original coordinates and could show an empty spot or a neighbor. After each iteration, `track.py` updates it.
+  - After a move, the selection follows the cell and ignores any new occupant of its old spot.
+  - After division, it follows the child with more energy (the first in a 60/40, 70/30 or 80/20 split) and reports “Divided at iteration N”.
+  - Infection keeps the same cell selected and reports “Infected at iteration N: a virus now”.
+  - After death, both views keep the last state with a still, gray image and “Died at iteration N” or “Killed by another cell at iteration N”. Click again to select another cell.
+  - Selecting an empty spot still selects a fixed location.
+- **Details refreshes automatically** at most once per second, preserving the tab, scroll position and pictures. Removed the Refresh button.
+- **Follow** (the arrow beside Full screen) moves the zoom window with the selected cell. When the cell enters the outer fifth of the window, the view centers it on that axis. This avoids shifting on every step, as transitions cannot animate across a shift. Panning manually turns Follow off. The dashed selection outline arrives with the frame and moves in sync with the cell.
+
+### Messages
+
+- **Settings → Biology (3) → Disable messages** lets you test whether cells rely on communication. Cells still send according to gene 19 and pay 1 energy, but delivery stops. Sensors 71–80, decisions involving messages, the “If Message received” condition and collective module 63 all see no incoming message. The switch defaults to off and randomized restarts always turn it off. When enabled, the footer shows “No messages” and Current Cell annotates gene 19 with “messages are disabled in this world: not delivered”. The graphs still count senders while the recipient share falls to zero.
+
+### World
+
+- **Settings → Biology (3) → Restart the world after** offers Never (default), 100,000, 500,000 or 1,000,000 iterations. At the limit the world restarts with random parameters, as with Restart, and displays “World restarted after N iterations”. The limit persists across randomized worlds. The footer shows “Restart at 100k”, “500k” or “1M”.
+- **Doomsday starts 2,000 iterations before a scheduled restart.** As with the button, the simulator picks 5,000 random locations and turns living cells there into Doomsday viruses. The message reads “DOOMSDAY”. The epidemic runs through the world's final iterations.
+- **Cooling starts 1,000 iterations before restart.** Every 100 iterations, from 1,000 to 100 remaining, light and temperature at both the top and bottom drop by 1, down to a minimum of 0. The total drop can reach 10. Settings shows the new values and the message reads “The world is cooling down”.
+- **The Doomsday button also triggers cooling.** Starting 1,000 iterations after the click, light and temperature drop by 1 every 100 iterations, ten times. The world continues in the cold and dark. Restarting cancels cooling.
+
+### Web interface
+
+- **Increased contrast in Evolution tree.** Blue intensity previously ranged from 100 to 255 relative to the tallest branch. At iteration 3,000, 98% of cells had heights of 9–30 with a maximum of 43, leaving most of the world just a few dozen shades. Older to newer branches now run from blue through turquoise, green and yellow to orange (the middle 80% of Turbo). The scale spans the current 1st to 99th percentiles among living cells, clamping outliers to the end colors. The height represented by a color can change over time.
+
+### Balance
+
+- **Stronger Doomsday virus.** The immediate death roll (`BIOVirusVictimDeathChance`) no longer applies. Unless defenses or resistance stop infection, the victim becomes a Doomsday virus. Free feeding (+200 energy and full health) now lasts while evolution tree height is below 5, up from 3, prolonging outbreaks. Details shows the same condition.
+- **All-time modules 46–50** now discount moves by 10, 20, 30, 40 and 50%, rounding the discount down. The old 1–5 energy discount saved only 1–13% at a cost of 20 + 3 per Mass, so modules 48–50 paid off only for cells moving almost every iteration. Per-turn costs stay at 0 for 46 and 1–4 for 47–50. Child modules 11–13, 16, 18 and 19 still subtract fixed amounts after the percentage discount.
+- **Omnivores** get 70% energy from their main food (down from 75%). Extra food yields 80% for types 9 and 10 (up from 75%) and still yields 50% for 7, 8, 11 and 12.
+- **Gravity** now records the actual downward move. Keeping the intended direction made the zoom animation and movement 10 (“keep going in the previous direction”) point the wrong way.
 
 ## [0.3.13] — 2026-10-17
 
-### Всеядные
+### Omnivores
 
-- **Новые типы питания 7–12 — всеядные.** У каждого основная еда и дополнительная. Дополнительную клетка ест, пока у неё взведён флаг Memory (ген 16), иначе основную. Если выбранной еды нет, ход проходит без еды, вторая не пробуется. Обе дают меньше энергии, чем у клетки этого типа питания: основная — 75 %, дополнительная — 50 % у типов 7, 8, 11 и 12 и 75 % у 9 и 10 (проценты — константы `OMNI_MAIN_PCT` и `OMNI_EXTRA_PCT` в `constants.py`). Масса +1 как обычно. Процент снимается со всей энергии еды, вместе с прибавкой adult-модуля 11. Цель — чтобы клеткам было выгодно пользоваться блоком Memory: всеядная без него всегда ест основную еду и проигрывает обычной клетке.
-  - 7: CO → O, доп. BIOD → O; 8: O → CO, доп. BIOD → CO;
-  - 9: BIOD → CO, доп. BIOD → O; 10: BIOD → O, доп. BIOD → CO;
-  - 11: BIOD → CO, доп. O → CO; 12: BIOD → O, доп. CO → O (нужен свет).
-- Ген 2 теперь от 0 до 12, мутации и случайный старт выбирают из всех разрешённых типов поровну.
-- **Settings → Biology (3) → Food types: галочка Omnivores** включает и выключает все шесть. Всеядный тип разрешён, только если разрешены обе его еды. При случайных параметрах перезапуска всеядные всегда включены.
-- **Цвет.** В режиме food type+mass — цвет основной еды со сдвигом оттенка на 20° (у 11 и 12 в другую сторону, чтобы отличались от 9 и 10). В окне зума всеядная двухцветная: тело в цвете основной еды, а меньшая часть, около трети круга справа снизу, — в цвете дополнительной, с тонкой линией между ними.
-- **Статистика.** На графике Food type все всеядные одним слоем Omnivores. Новые графики Omnivore types (доли шести типов среди всеядных) и Omnivore food (доли на основной и на дополнительной еде, по флагу Memory в момент снимка). В Global Info — Omnivores, Omnivores on main food и Omnivores on extra food.
-- Current Cell: текст гена 2 описывает обе еды, поле «Omnivore eats now» — что клетка ест сейчас. На `/dna.html` всеядные в списке типов питания.
-- **Баланс** (6 пробных миров по 6000 итераций, со всеядными и без; замер при основной еде 90 % и доп. еде 75 % у типов 7–10 и 50 % у 11 и 12, до нынешних процентов): всеядных к 1000-й итерации 30 % клеток, к 6000-й — 47 %, почти все — типы 7 и 8 поровну; 9–12 вместе около 1 % всеядных. На дополнительной еде к 1000-й итерации 20 % всеядных, с 4000-й — около 36 %. Гена Memory у всеядных почти у всех (99,5 % к 6000-й), во всём мире — 91 % клеток против 81 % без всеядных. Запоминают они в основном «нет еды» (ген 16 = 7: у 54–80 % всеядных 7 и 8 против 5–11 % у растений 0 и 1), а перезаписывают память чаще не каждый ход, а случайно или по сенсору — выбор доп. еды держится несколько ходов. Клеток больше (+22 % к 1000-й итерации, +3–5 % после 3000-й), хищников на 35–90 % больше. Растений 0 и 1 к 6000-й итерации на треть меньше, едоков BIOD (2 и 5) — вчетверо: всеядные 7 и 8 едят BIOD как дополнительную еду и вытесняют их.
+- **New food types 7–12** have a main and an extra food. When Memory (gene 16) is set, the cell eats the extra food. Otherwise it eats the main food. If the chosen food is missing, it skips the meal without trying the other. Both yield less energy than a specialist receives. Main food yields 75%, extra food 50% for types 7, 8, 11 and 12 and 75% for 9 and 10 (`OMNI_MAIN_PCT` and `OMNI_EXTRA_PCT` in `constants.py`). The percentage applies to all food energy, including the adult module 11 bonus. Mass still increases by 1. This rewards using Memory, since an omnivore without it always eats its main food and loses out to specialists.
+  - Type 7 converts CO → O or BIOD → O. Type 8 converts O → CO or BIOD → CO.
+  - Type 9 converts BIOD → CO or BIOD → O. Type 10 converts BIOD → O or BIOD → CO.
+  - Type 11 converts BIOD → CO or O → CO. Type 12 converts BIOD → O or CO → O (requires light).
+- Gene 2 now ranges from 0 to 12. Mutations and random starts choose uniformly among enabled types.
+- **Settings → Biology (3) → Food types → Omnivores** toggles all six. Each type also needs both its foods enabled. Randomized restarts always enable omnivores.
+- **Colors.** Food type+mass shifts the hue of the main food by 20° (in the opposite direction for 11 and 12 to distinguish them from 9 and 10). In zoom, the main food colors the body. The extra food colors roughly the lower-right third, separated by a thin line.
+- **Statistics.** The Food type graph groups all six under Omnivores. Omnivore types shows their relative shares and Omnivore food breaks down the current diet by the Memory flag at sampling time. Global Info adds Omnivores, Omnivores on main food and Omnivores on extra food.
+- Current Cell describes both foods under gene 2 and shows the current choice under “Omnivore eats now”. `/dna.html` includes omnivores in the food filter.
+- **Balance trials.** Six worlds ran for 6,000 iterations with and without omnivores. These trials preceded the final percentages, using 90% for main food, 75% for extra food in types 7–10 and 50% in 11 and 12. Omnivores reached 30% of cells by iteration 1,000 and 47% by 6,000. Types 7 and 8 split almost all of that evenly, with 9–12 making up about 1% of omnivores. Extra food use rose from 20% at 1,000 to about 36% from 4,000 onward. By 6,000, 99.5% of omnivores had Memory. Across the world, 91% of cells had it versus 81% without omnivores. They mainly remembered “no food” (gene 16 = 7 in 54–80% of types 7 and 8 versus 5–11% of plants 0 and 1). Random or sensor-triggered updates often kept the extra diet active for several turns. Total cell counts rose 22% by iteration 1,000 and 3–5% after 3,000. Predator counts rose 35–90%. By 6,000 there were a third fewer plants of types 0 and 1 and only a quarter as many BIOD eaters (2 and 5), displaced by types 7 and 8 eating BIOD as extra food.
 
-### Баланс
+### Balance
 
-- **Детский модуль 14 (дешёвое содержание массы)** до взросления: масса до 3 содержится бесплатно, больше — за 3 энергии за итерацию (вместе с all-time модулями 54–58). Раньше 1 энергия в первую итерацию жизни и 2 после неё.
+- **Child module 14** makes upkeep free for mass up to 3 before maturity, then costs 3 energy per iteration for larger cells (including with all-time modules 54–58). Previously it cost 1 energy in the first iteration of life and 2 thereafter.
 
-### Страница
+### Web interface
 
-- **Refresh задаёт только админ, для всех страниц.** Остальные видят выбранное значение в нижней строке, но поменять не могут (список неактивен). Раньше каждая страница выбирала себе интервал сама.
-- **SYNC тоже общий:** при SYNC мир идёт с выбранной скоростью, и все страницы получают в зуме каждую итерацию, а в Refresh у них видно «SYNC n fps». SYNC держится, пока админ его не выключит (до перезапуска сервера). Раньше это был режим одной страницы админа, и он заканчивался, когда страница закрывалась.
-- **Новые графики: Move price и Messages.** Move price — цена ходов, сделанных в итерации: до скидок (`BIOMoveEn` + средняя масса сходивших × `BIOMoveEnForMass`, линия Price) и уплаченная, со скидками (Paid). Messages — доли клеток, отправивших и получивших сообщение в итерации (Sent и Received). Чтобы считать уплаченное, клетка, которая сходила, хранит цену хода (`MoveCost`) до своего следующего хода; раньше она обнулялась сразу.
-- **DNA statistics — только для админа:** пункт меню виден только ему, `/api/dna-stats` без входа отвечает 401.
+- **Only the admin sets Refresh**, now for every page. Others see a disabled selector in the footer. Previously each page chose its own interval.
+- **SYNC now applies to everyone.** The world runs at the selected rate and each page receives every zoom iteration with “SYNC n fps” in Refresh. It lasts until the admin disables it or the server restarts. Previously it ended when the admin closed the page.
+- **Move price and Messages graphs.** Move price shows the cost of successful moves before discounts (Price = `BIOMoveEn` + average mass of movers × `BIOMoveEnForMass`) and after discounts (Paid). Messages shows the shares of cells that sent and received messages that iteration (Sent and Received). A moving cell now retains `MoveCost` until its next turn so the simulator can count the actual price.
+- **DNA statistics is admin-only.** Only admins see the menu item. Unauthenticated requests to `/api/dna-stats` return 401.
 
 ## [0.3.12] — 2026-10-16
 
-### Карта мира
+### World map
 
-- **Новый режим Biology view (genome) вместо Biology view (simple).** Цвет клетки зависит от сочетания её генов: тип питания, метаболизм, размножение, all-time-модули, child-модуль и adult-модули (гены 2–4, 8, 9 и 13–15). Минимальная температура, защита от химии и любимое направление (гены 5–7) не учитываются. Клетки с одинаковыми генами одного цвета, поэтому виды видны пятнами, а мутанты выделяются среди своих. Модуль в любом из двух генов пары (8 и 9, 14 и 15) считается одинаково, как и действует. Масса, энергия, возраст и прочие гены на цвет не влияют.
-  - Цвет берётся из хеша генов: тон любой, насыщенность от 55 %, яркость от 75 %, так что тёмных и серых клеток нет — самый яркий канал не меньше 191.
-  - Прежний режим simple красил клетку по возрасту и энергии и почти ничего не показывал.
-- **Без затухающих следов.** Картинка мира показывает только текущую итерацию: место, откуда клетка ушла или где она умерла, сразу закрашивается фоном. Раньше во всех режимах, кроме Environment view, от прошлой картинки оставалось 80 % цвета, и след гас за 10–20 картинок.
+- **Biology view (genome) replaces Biology view (simple).** Color depends on food, metabolism, reproduction, all-time, child and adult modules (genes 2–4, 8, 9 and 13–15). Genes 5–7 (minimum temperature, chemical protection and preferred direction), other genes, mass, energy and age have no effect. Identical combinations share a color, making species form patches and mutants stand out. Swapping the two slots in a module pair (8 and 9 or 14 and 15) preserves both effect and color.
+  - A hash gives any hue, at least 55% saturation and at least 75% brightness. The brightest channel is at least 191, avoiding dark or gray cells.
+  - The old simple view used age and energy and revealed little structure.
+- **Removed fading trails.** Each picture shows one iteration. Vacated spots immediately return to the background. Previously all modes except Environment view retained 80% of the previous color, leaving trails for 10–20 frames.
 
-### Страница
+### Web interface
 
-- **Графики Global Info свёрнуты в список Graphs.** Под цифрами Global Info теперь раскрывающийся список Graphs, по умолчанию свёрнутый; раскрыт он или нет, браузер помнит. Пока он свёрнут, сервер присылает только цифры, без точек графиков, страница их не рисует и не загружает истории за 100 000 и 1 000 000 итераций. При раскрытии первая история приходит сразу целиком (до ~100 КБ), затем — новые точки, как раньше. Страница грузится и работает легче: полная история графиков больше не приходит при каждом открытии и переподключении, а canvas графиков не перерисовываются.
-- **Выбор качества картинки мира** (Quality в нижней строке, рядом с Refresh; только у админа, остальные страницы получают выбранное им). Medium — как раньше (WebP q80, ~50 КБ на картинку). High — q95, ~100 КБ: чётче, без «квадратиков», но цвета соседних клеток по-прежнему сливаются: WebP с потерями хранит цвет в половинном разрешении при любом качестве. Best — без потерь, ~400 КБ: точные цвета каждой точки, трафик в ~8 раз больше. Качество одно на всех и держится до перезапуска сервера (после него — Medium). Сервер кодирует картинку один раз для всех страниц, окно зума качество не меняет.
+- **Global Info graphs now fold into a Graphs section** below the numbers. It starts closed and the browser remembers the choice. While closed, only figures arrive, the page skips drawing graphs and fetching 100,000- and 1,000,000-iteration histories. Opening it loads the complete first history (up to about 100 KB), then new points. This saves downloads and canvas redraws on page load and reconnection.
+- **World picture quality** is an admin setting beside Refresh in the footer. Medium keeps WebP q80 (about 50 KB per frame). High uses q95 (about 100 KB), reducing block artifacts but still blending adjacent colors because lossy WebP stores color at half resolution at any quality. Best is lossless (about 400 KB) with exact colors at roughly eight times the traffic. All pages share one encoding and quality until server restart, which restores Medium. Zoom quality is unchanged.
 
-### Движение
+### Movement
 
-- **Неудачный ход стоит 1/4 цены.** Раньше клетка платила за ход полностью, даже если он не состоялся: место заняли, или оно за краем мира. Так проваливалась треть–две пятых всех попыток, у клеток с постоянным направлением — около половины. Теперь цена списывается при решении, а если ход не удался, 3/4 возвращаются: толчок стоит 1/4 цены (при цене 30 — 7). Плата +3 за поиск свободного места не возвращается.
-- **Adult-модуль 41 (бесплатные ходы) больше не требует запаса энергии на платный ход.** Клетке нужно на 10 энергии больше цены хода; с модулем 41 цена 0, так что достаточно больше 10 (раньше — больше 40). Если скидки больше цены хода, порог тоже 10, а не меньше, как было.
-- **Направление 10 (ген 18) — «идти, пока не упрёшься».** Клетка идёт туда же, куда сходила в прошлый раз, пока там свободно; иначе (упёрлась, не ходила) ищет свободное место, начиная с любимого направления (+3 энергии за поиск). Раньше направление менялось каждые 4 итерации жизни: вверх, вниз, влево, вправо — клетка топталась на месте.
-- **Два любимых направления в гене 7.** Старшая половина — куда клетка идёт: ход в любимую сторону, место для ребёнка, сенсоры «Look». Младшая — кого выбирает: кого есть, кусать, атаковать или заражать, и партнёра для полового размножения. Раньше одно направление было и тем, и другим. В половине 16 значений: случайно, 4 стороны, случайно из двух или из трёх, и 15 — «как вторая половина» (тот же выбор: клетка идёт к тому, на кого охотится). Варианты «одно направление вдвое чаще другого» (было 15–26) убраны. Ген 7 теперь от 0 до 255, на `/dna.html` его половины показаны отдельно.
-- **График Movement показывает сделанные ходы и неудачные попытки двумя линиями** (Moved и Blocked). Раньше «Cells perform movement» считал неудачные попытки сделанными ходами. В Global Info вместо этой строки — «Cells moved» и «Cells blocked moving», в Current Cell флаг Movement performed горит только у клетки, которая сходила.
-- На месте, с которого клетка ушла, больше не остаётся её флаг атаки и действия.
-- **Цена хода зависит от массы клетки:** `BIOMoveEn + масса × BIOMoveEnForMass`, затем скидки; с adult-модулем 41 ход по-прежнему бесплатен. `BIOMoveEnForMass` — новый параметр мира от 0 до 5, по умолчанию 3 (Settings → Biology (2) → Movement); при случайных параметрах перезапуска — случайно от 0 до 5 (разыгрывается последним, остальные случайные параметры при том же зерне не меняются). Базовая цена `BIOMoveEn` по умолчанию снижена с 30 до 20, так что лёгкие клетки ходят почти по-прежнему, а тяжёлые — намного дороже: масса 2 — 26 вместо 30, типичная масса 7 — 41, масса 40 — 140. Скидки модулей не менялись.
-  - Сенсоры 38–42 («Energy > N × Move price», «Energy < 5 × Move price») считают от цены хода самой клетки без скидок, а не от `BIOMoveEn`. В Current Cell в группе Movement показана цена хода клетки (Move price).
-  - В пробных мирах (6 миров по 6000 итераций, с остальными правками движения, при `BIOMoveEn` 30; сочетание 20 и 3 по умолчанию не замерялось): чем дороже масса, тем меньше ходят — к 6000-й итерации сходили 51 % клеток при множителе 0, 41 % при 1 и 23 % при 3. Вначале клеток меньше (к 1000-й итерации −16 % при 1, −27 % при 3), а к 6000-й больше: +15 % при 1, +31 % при 3; хищников и паразитов к 6000-й итерации +15–25 % при 1 и +65–85 % при 3. Множитель 3 почти возвращает поздний мир к тому, что было до правок движения. Ходящие клетки легче не стали: их масса в среднем на 1 больше средней.
-- **Баланс** (6 пробных миров по 6000 итераций, всё вместе): клетки стали ходить намного чаще — к 6000-й итерации сходили 51 % клеток вместо 16 %, упирались 12 % вместо 6 %. До 4000-й итерации клеток на 10–17 % больше, к 5000-й — на 14 % меньше, к 6000-й — на 30 % меньше; хищников, паразитов и малых хищников к 6000-й итерации вдвое меньше. Какое из изменений этого раздела дало спад, отдельно не проверялось.
+- **Blocked moves cost one quarter.** Cells used to pay in full even when another cell took the spot or the destination was outside the world. This affected a third to two fifths of attempts and about half for fixed directions. The simulator charges on decision and refunds three quarters on failure, leaving a cost of 7 for a move priced at 30. The 3 energy search fee is nonrefundable.
+- **Adult module 41 (free moves)** no longer requires reserves for a paid move. Energy must exceed the move price by more than 10. A free move needs over 10 energy (previously over 40). Discounts exceeding the price also leave the threshold at 10.
+- **Direction 10 (gene 18) keeps going until blocked.** Cells repeat the last successful direction if free. When blocked or without a previous move, they search from their preferred direction for 3 energy. Previously they cycled up, down, left and right every four iterations of life, barely going anywhere.
+- **Gene 7 holds two preferred directions.** The high half guides movement, child placement and Look sensors. The low half chooses prey, bite, attack and infection targets and mating partners. Previously one direction served both purposes. Each half has 16 values covering random, four cardinal directions, a random choice of two or three, and 15 (reuse the other half's exact choice so a cell can move toward its prey). Removed the old values 15–26 that favored one direction two to one. Gene 7 now ranges from 0 to 255. `/dna.html` shows each half separately.
+- **Movement now plots Moved and Blocked separately.** “Cells perform movement” used to include failed attempts. Global Info now shows “Cells moved” and “Cells blocked moving”. Current Cell sets Movement performed only after a successful move.
+- Moving clears the attack flag and actions at the old location.
+- **Move cost now depends on mass.** Discounts apply after `BIOMoveEn + mass × BIOMoveEnForMass`. Adult module 41 still makes moves free. Settings → Biology (2) → Movement adds `BIOMoveEnForMass` (0–5, default 3). Random restarts draw 0–5 last to preserve other parameters for the same seed. The default `BIOMoveEn` fell from 30 to 20. Mass 2 now costs 26 instead of 30, a typical mass of 7 costs 41, and mass 40 costs 140. Module discounts are unchanged.
+  - Sensors 38–42 (“Energy > N × Move price”, “Energy < 5 × Move price”) use the cell's own undiscounted price in place of `BIOMoveEn`. Current Cell shows Move price under Movement.
+  - Six 6,000-iteration trials included the other movement changes and used `BIOMoveEn` 30. The default pairing of 20 and 3 was untested. At iteration 6,000, 51% of cells moved at multiplier 0, 41% at 1 and 23% at 3. At 1,000, cell counts fell 16% at 1 and 27% at 3. By 6,000 they rose 15% and 31%, respectively, with 15–25% and 65–85% more predators and parasites. A multiplier of 3 nearly restored the previous late-world balance. Movers still averaged 1 mass above the population mean.
+- **Combined movement trials** (six worlds, 6,000 iterations each) found 51% moving at 6,000 versus 16% before, and 12% blocked versus 6%. Cell counts rose 10–17% through iteration 4,000, then fell 14% by 5,000 and 30% by 6,000. Predators, parasites and small predators halved by 6,000. The individual cause of the decline was never isolated.
 
-### Баланс
+### Balance
 
-- **Едоки получают большую долю энергии жертвы** (таблица `EAT_SHARE`): x0.5 — 40 %, x0.75 — 50 %, x1 — 60 %, x1.5 — 70 %, x2 — 85 %, x2.5 — 100 % (было 30, 40, 50, 65, 80 и 100 %). Это касается хищников, малых хищников, паразитов, падальщиков и модуля 57.
-- **Параметр мира `BIOEX` (Predator (for 1 Mass)) убран** из Settings → Biology и из случайных параметров перезапуска. Хищники с 0.3.11 получают долю энергии жертвы, а оставался он только в энергии за съеденную собственную массу. Теперь она постоянная, как раньше при `BIOEX` 25 по умолчанию: adult-модуль 25 — 8 + ModEnergy, adult-модуль 65 — 12 + ModEnergy, аварийный ген 12 (1–3) — 8. Мир с параметрами по умолчанию не меняется; при случайных параметрах эта энергия больше не случайна, а остальные случайные параметры при том же зерне другие (на один розыгрыш меньше).
+- **Increased the share of prey energy** in `EAT_SHARE` for predators, small predators, parasites, scavengers and module 57. At metabolism ×0.5, ×0.75, ×1, ×1.5, ×2 and ×2.5 the shares are now 40%, 50%, 60%, 70%, 85% and 100% (previously 30%, 40%, 50%, 65%, 80% and 100%).
+- **Removed `BIOEX` (Predator (for 1 Mass))** from Settings → Biology and random restarts. Since 0.3.11 predators take a share of prey energy. Only consuming one's own mass still used this parameter. Yields are now fixed at the former default of `BIOEX` 25. Adult module 25 gives 8 + ModEnergy, adult 65 gives 12 + ModEnergy, and emergency gene 12 (1–3) gives 8. Default worlds are unchanged. Random worlds lose one draw, so the same seed gives different values for other parameters.
 
 ## [0.3.11] — 2026-10-15
 
-### Баланс: хищники, паразиты, падальщики
+### Balance for predators, parasites and scavengers
 
-- **Жертва может отбиться от хищника** (тип питания 3). Если у неё больше здоровья, чем у хищника, каждая лишняя единица здоровья на 10 % снижает его шанс её съесть, а жертва, у которой здоровья на 10 больше, неуязвима. Ослабленная жертва, у которой здоровье меньше половины массы, не отбивается. Хищник, которого отбили, ничего не получает и берёт +1 Shock. Так как каждая клетка за итерацию восстанавливает 1 здоровья, у хищника с полным здоровьем этот Shock не виден.
-  - Здоровье хищника считается на 1 меньше: единица, которую он восстановил в начале своего хода, в схватке не помогает. Так при равном здоровье (каким его показывает Current Cell) жертва не отбивается, а при здоровье на 1 больше отбивается с шансом 1/10.
-  - Сравнивается здоровье, а не масса: маленький здоровый хищник может съесть большую старую или больную клетку, а большую здоровую — нет. В пробных мирах при сравнении по массе хищников к 6000-й итерации было втрое меньше, чем при сравнении по здоровью: хищники рождаются маленькими, и молодые не могли себя прокормить. Сам по себе вычет 1 из здоровья хищника сократил их в 3–5 раз, но вместе с новым паразитом (ниже) хищников к 5000–6000-й итерации примерно на 40 % меньше, чем до отпора. Видимо, им помогают паразиты: их стало больше, а покусанные клетки и сами мелкие паразиты — лёгкая добыча.
-- **Хищник нападает с шансом 1/2** вместо 1/3. С adult-модулем 9 он по-прежнему нападает каждую итерацию.
-- **Паразит (тип питания 4) кусает понемногу**: при метаболизме до x1 он отнимает у соседа 1 массу, при большем — на 1 меньше, чем раньше (x1.5 — 1, x2 — 2, x2.5 — 3 вместо 2, 3 и 4). Кусать он может соседа с массой не меньше укуса, поэтому теперь нападает и на мелкие клетки. В пробных мирах (ещё со старой энергией от еды, см. ниже) паразитов стало примерно в 2,5 раза больше, общее число клеток почти не изменилось.
-- **Едоки получают долю энергии жертвы, а не энергию за массу.** Доля зависит от метаболизма едока: x0.5 — 30 %, x0.75 — 40 %, x1 — 50 %, x1.5 — 65 %, x2 — 80 %, x2.5 — 100 % (таблица `EAT_SHARE` в `life.py`). Масса жертвы, как и раньше, достаётся едоку (у модуля 56 уходит в BIOD). Раньше энергия от жертвы не зависела от её запаса: хищник получал 25 × метаболизм за каждую её массу и в среднем в 1,5–3 раза больше энергии, чем в ней было.
-  - **Хищник и малый хищник** (типы питания 3 и 6) получают долю всей энергии жертвы. Adult-модуль 11 добавляет 2 × BIOModEnergy (8) энергии за каждую съеденную массу (было 4). Модуль 9 малого хищника добавляет к доле +30 % (было +16 энергии за массу); хищник с модулем 9, как и раньше, нападает каждую итерацию.
-  - **Паразит** (тип питания 4) и **модуль-паразит 57**: вместе с откушенной массой жертва теряет и её энергию (энергия × укус / масса), а паразит получает от неё свою долю. Модуль 9 добавляет к доле +30 %, модуль 11 — 8 энергии за откушенную массу. Раньше паразит получал 25 × метаболизм за укус (модуль 57 — 16), а жертва энергии почти не теряла.
-  - **Падальщики** (adult-модули 55 и 56) получают долю энергии умирающей клетки. Раньше — 16 и 12 энергии за её массу.
-  - Доля вместе с модулем 9 — не больше 100 %. Вампир 48, киллер 35 и энергетический яд 19 не изменились.
-  - В пробных мирах (6 миров по 6000 итераций) хищников стало в 10–24 раза меньше: к 5000–6000-й итерации их 70–160 на мир вместо сотен и тысяч. Малых хищников и паразитов — примерно вдвое меньше, а клеток с падальщиками 55 и 56 и с модулем 57 — в 2–4 раза больше (видимо, потому что хищников мало, а умирающая сытая клетка теперь даёт больше прежнего). Общее число клеток почти не изменилось.
-  - Сначала доли были 40 % на каждый x1 (x0.5 — 20 %, x0.75 — 30 %, x1 — 40 %, x1.5 — 60 %). Когда доли для x0.5–x1.5 подняли до нынешних, хищников больше не стало, а клеток с модулем 57 стало ещё примерно в 1,5 раза больше. Видимо, хищники в основном с метаболизмом x2, а его доля не изменилась. Цифры выше сняты со старыми долями.
-- **Падальщики (adult-модули 55 и 56) едят слабую клетку**: ту, у которой здоровье меньше половины массы (как у слабой жертвы, которая не отбивается от хищника). Раньше — любую клетку со здоровьем меньше 4, какой бы большой она ни была. Теперь большая клетка становится добычей раньше (масса 20 — при здоровье 9), а маленькая — только почти мёртвой (масса 2–3 — при здоровье 0, масса 1 — никогда).
-  - В пробных мирах клеток с падальщиками стало намного меньше: к 6000-й итерации с модулем 56 — 825 вместо 33 тысяч (до доли энергии было 8 тысяч), с модулем 55 — 660 вместо 3800 (было 1700). На хищников, паразитов и общее число клеток это почти не повлияло.
+- **Prey can repel predators** (food type 3). Each point of health above the predator's reduces the chance of being eaten by 10 percentage points. A lead of 10 grants immunity. Weakened prey below half its mass in health cannot resist. Repelled predators gain nothing and take +1 Shock, masked at full health by 1 health recovered per iteration.
+  - Subtract 1 from the predator's health for this comparison so the point just recovered at turn start gives no advantage. Equal health as shown in Current Cell means no resistance. One extra point gives prey a 1 in 10 chance.
+  - Using health lets a small healthy predator eat large old or sick cells while protecting large healthy cells. Comparing mass in trials left a third as many predators by iteration 6,000 because small newborns could barely feed. Subtracting 1 health alone cut predator counts by a factor of 3–5. Together with the new parasites below, counts at 5,000–6,000 were about 40% below pre-resistance levels. More parasites may help predators by providing easy prey, both bitten cells and small parasites themselves.
+- **Predators attack with probability 1/2**, up from 1/3. Adult module 9 still guarantees an attack each iteration.
+- **Parasites (food type 4) take smaller bites.** At metabolism up to ×1 they take 1 mass. At ×1.5, ×2 and ×2.5 they take 1, 2 and 3 instead of 2, 3 and 4. Any neighbor at least as large as the bite qualifies, including smaller cells now. Trials with the old food energy rules found about 2.5 times as many parasites and little change in total population.
+- **Consumers now take a share of prey energy.** At ×0.5, ×0.75, ×1, ×1.5, ×2 and ×2.5 they receive 30%, 40%, 50%, 65%, 80% and 100% (`EAT_SHARE` in `life.py`). They still take prey mass, except module 56 sends it to BIOD. Previously a predator received 25 × metabolism per mass regardless of reserves, averaging 1.5–3 times the prey's actual energy.
+  - **Predators and small predators** (3 and 6) take their share of all prey energy. Adult module 11 adds 2 × BIOModEnergy (8) per mass eaten, up from 4. Module 9 adds 30 percentage points for small predators (formerly 16 energy per mass) and still lets predators attack every iteration.
+  - **Parasites** (4) and **parasitic module 57** drain energy proportional to the bite (`energy × bite / mass`) and keep their share. Module 9 adds 30 percentage points and module 11 adds 8 energy per mass bitten off. Previously the parasite received 25 × metabolism per bite (16 for module 57) while prey lost almost no energy.
+  - **Scavengers** (adult 55 and 56) take a share of a dying cell's energy, replacing 16 and 12 energy per mass respectively.
+  - The share including module 9 cannot exceed 100%. Vampire 48, killer 35 and energy poison 19 are unchanged.
+  - In six 6,000-iteration trials, predators fell by a factor of 10–24 to 70–160 per world at 5,000–6,000, down from hundreds or thousands. Small predators and parasites roughly halved. Cells with 55, 56 or 57 grew 2–4 times, possibly because predators were scarce and well-fed dying cells gave more energy. Total population barely changed.
+  - The trials used earlier shares of 40% per ×1 (20%, 30%, 40% and 60% at ×0.5 through ×1.5). Raising those shares to the values above left predator counts unchanged and increased module 57 usage another 1.5 times. Most predators may have had ×2 metabolism, whose share stayed the same.
+- **Scavengers (adult 55 and 56) eat weak cells** with health below half their mass, the same threshold for failing to resist predators. Previously any cell below 4 health qualified. Large cells become prey sooner (mass 20 at health 9), small ones only near death (mass 2–3 at health 0, mass 1 never).
+  - By iteration 6,000, module 56 fell from 33,000 cells to 825 (8,000 before energy sharing) and module 55 from 3,800 to 660 (previously 1,700). Predator, parasite and overall counts barely changed.
 
-### Мир
+### World
 
-- **`BIOVirusVictimLifeDec` снова 3** (с версии 0.3.1 было 2; 3 было и в Delphi). Клетка, которую вирус заразил и переписал в вирус, теряет 3 здоровья: новые вирусы рождаются слабее, и клетка с 3 здоровьями и меньше от заражения умирает.
+- **Restored `BIOVirusVictimLifeDec` to 3**, the Delphi value, after using 2 since 0.3.1. Conversion into a virus costs the victim 3 health. New viruses start weaker and infection kills cells with 3 health or less.
 
 ## [0.3.10] — 2026-10-14
 
-### Клетки в зуме
+### Cells in zoom
 
-- **Клетка остаётся повёрнутой, как была.** После хода, атаки или родов она больше не разворачивается вниз, когда ей некуда идти, а смотрит туда, куда повернулась последний раз. Поворачивается она только к новому ходу или к новой жертве.
-- **Новорождённая клетка смотрит от родителя**, как будто вышла из него. Раньше она появлялась повёрнутой вниз.
-- **Защита от хищников и вирусов видна по шипам.** У клетки с такой защитой по внешнему кругу мембраны идут маленькие шипы: костяного цвета против хищников (и яда), бирюзовые против вирусов, при обеих защитах цвета чередуются. С энергией шипы темнеют вместе с клеткой. У молодой клетки защиту даёт child-модуль 1 или 2, у взрослой — adult-модуль 3 или 26. Child-модуль работает только до взросления, поэтому, если защита была только в нём, у взрослой клетки шипы пропадают.
-- **Коллективную клетку видно по щупальцам.** У клетки с коллективным модулем по кругу из-под мембраны торчат тонкие белые щупальца и медленно шевелятся. С энергией они темнеют вместе с клеткой. Модули те же, что считаются коллективными в мире: child 15 и 16 у молодой клетки, adult 37, 38, 39, 42, 63, 64, 70 и 71 у взрослой. Как и у шипов защиты, щупальца от child-модуля пропадают, когда клетка взрослеет.
-- **Масса меняется плавно.** Клетка растёт или уменьшается от одного размера к следующему за всё время до следующей картинки. Если она растёт из картинки в картинку, рост идёт непрерывно, без скачков и остановок. Плавно растут и меняются тело, модули, глаза и оружие. Глаза появляются, когда клетка дорастает до массы 4.
-- На странице `/v2-lab.html` появились клетки с двумя состояниями, которые сменяются с каждой картинкой: рост, стоянка после хода и после атаки, новорождённые. Последний ряд стенда (с выделенной клеткой) раньше не помещался в окно.
-- **Зум показывает картинки ровно.** По сети картинки приходят неравномерно, и клетки то спешили, то останавливались. Теперь страница показывает каждую картинку зума по времени, когда сервер её снял, с небольшой общей задержкой. Задержка подбирается по тому, насколько неравномерно приходили последние картинки, и обычно составляет десятки миллисекунд. Зум отстаёт от картинки мира и Global Info на эту задержку. Картинку после сдвига или изменения окна зума страница показывает сразу, без задержки, так что перетаскивание не запаздывает.
+- **Cells keep their orientation** after moving, attacking or giving birth. Idle cells used to turn downward. They now turn only for a new move or target.
+- **Newborns face away from the parent** as they emerge. They previously faced down.
+- **Spikes indicate defenses.** Bone-colored spikes around the membrane protect against predators and poison, turquoise ones against viruses. Both defenses produce alternating colors. Spikes dim with energy. Child modules 1 or 2 protect young cells, adult modules 3 or 26 protect adults. Spikes disappear at maturity if only a child module provided protection.
+- **Tentacles identify collective cells.** Thin white tentacles wave slowly around the membrane and dim with energy. They correspond to the same modules counted in the world, child 15 and 16 or adult 37, 38, 39, 42, 63, 64, 70 and 71. Child tentacles also disappear at maturity.
+- **Mass changes smoothly** over the entire interval between frames, keeping growth continuous across frames. The body, modules, eyes and weapons change size together. Eyes appear at mass 4.
+- `/v2-lab.html` now alternates two states per frame to demonstrate growth, stopping after moves and attacks, and newborns. Fixed the last row with the selected cell falling outside the window.
+- **Zoom playback smooths out network jitter.** Each frame plays at its server capture time plus a shared delay based on recent arrival variation, usually tens of milliseconds. Zoom trails the world picture and Global Info by that amount. Moving or resizing the window shows the new frame immediately for responsive dragging.
 
-### SYNC: режим для видео (админ)
+### SYNC video mode for admins
 
-- **В меню Refresh у админа появились пункты SYNC 2 fps, SYNC 4 fps и SYNC 8 fps.** Мир идёт не быстрее выбранного числа итераций в секунду, а зум этой страницы получает картинку каждой итерации. Каждый ход, удар и рождение показываются отдельно и в своём темпе, а не собираются по нескольку итераций в одну картинку. Если итерация длится дольше, чем нужно для выбранного темпа, мир идёт медленнее.
-- Мир общий, поэтому у всех зрителей он тоже идёт с этой скоростью, но их зум работает как раньше, по их Refresh. Если SYNC выбрали несколько админов, мир идёт в темпе самого медленного.
-- SYNC выключается сам, когда страница админа закрывается или теряет связь. После перезагрузки страница включает его снова, если он выбран в меню.
-- Сервер: `PUT /api/sync {fps}` (только админ; 0 выключает), в статусе поле `sync` — текущий темп или 0. У картинок зума в заголовке появилось поле `at` — время сервера, когда снято окно.
-- Уходя на другую страницу, страница закрывает соединение с сервером сразу, даже если браузер оставляет её в кэше для кнопки «Назад». Раньше такое соединение могло ещё долго оставаться открытым.
+- **Refresh now offers SYNC 2 fps, SYNC 4 fps and SYNC 8 fps.** The world runs at most that many iterations per second. The admin page gets every iteration in zoom, showing each move, hit and birth separately at an even pace. Slower iterations reduce the actual rate.
+- All viewers share that world speed, while their zoom windows retain their own Refresh intervals. With several admins using SYNC the slowest rate wins.
+- SYNC ends when the admin page closes or disconnects. Reloading restores it if still selected.
+- Added admin-only `PUT /api/sync {fps}` (0 disables), a `sync` status field with the current rate or 0, and `at` in zoom headers for server capture time.
+- Navigating away closes the connection immediately, even when the browser caches the page for Back navigation. Such connections could previously stay open for a long time.
 
 ## [0.3.9] — 2026-10-07
 
-### Performance (админ)
+### Performance for admins
 
-- **Новый график Traffic:** сколько КБ/с получает эта страница — картинка мира, зум, Global Info, статус и прочее по WebSocket, HTTP — и сколько всего с её загрузки. Сообщения WebSocket считаются в распакованном виде, как их показывает DevTools (по сети зум, Global Info и статус меньше в 3–5 раз, картинки почти так же), HTTP — как пришло по сети.
-- **Новый график Response time:** пинг по WebSocket раз в 2 с (медиана и максимум за точку; ответ ждёт в очереди за тем, что сервер отправляет в этот момент) и задержка картинок от отправки сервером до отрисовки на странице (по часам сервера, которые страница оценивает по пингам).
-- Оба графика: точка раз в 5 с, последние 30 минут, считает сама страница с момента, когда она открыта под админом, в том числе в полноэкранном режиме. После перезагрузки страницы начинаются заново.
+- **Traffic** shows incoming KB/s for the world picture, zoom, Global Info, status, other WebSocket traffic and HTTP, plus the total since page load. WebSocket counts use uncompressed sizes as in DevTools. On the wire, zoom, Global Info and status are 3–5 times smaller and pictures about the same. HTTP uses transferred sizes.
+- **Response time** pings the WebSocket every 2 seconds and plots the median and maximum per point. Replies wait behind anything currently being sent. It also measures the delay from sending a picture to drawing it, estimating the server clock from pings.
+- The admin page samples both graphs every 5 seconds and keeps 30 minutes, including time in full screen. Reloading starts both over.
 
 ## [0.3.8] — 2026-10-07
 
-### Трафик
+### Traffic
 
-- **Картинка мира снова в качестве q80**, как до 0.3.7, но с method 4: тот же вид, на ~16 % меньше, чем было до 0.3.7. С q60 из 0.3.7 картинка стала заметно хуже.
+- **Restored q80 world pictures** after q60 in 0.3.7 noticeably reduced quality. Method 4 keeps the earlier appearance at about 16% less data than before 0.3.7.
 
-### Страница
+### Web interface
 
-- **Убран Motion blur** и его переключатель в нижней строке: смешивание с предыдущей картинкой размазывало её. Каждая картинка мира теперь просто сменяет прошлую.
+- **Removed Motion blur** and its footer switch. Blending with the previous picture smeared the image. Each picture now replaces the previous one.
 
 ## [0.3.7] — 2026-10-07
 
-### Трафик
+### Traffic
 
-- **В полноэкранном зуме страница не получает картинку мира и Global Info:** они там скрыты, а стоили около 200 КБ/с. Выйдя из полноэкранного режима, страница сразу получает свежую картинку и графики. Если мир не показывает никто, сервер его не рисует. Карточка Performance у админа тоже не опрашивается в полноэкранном режиме.
-- **Global Info приходит приращениями:** полная история графиков (400 точек) — только в первом сообщении, после сброса мира и если страница отстала больше, чем на историю; дальше раз в 50 итераций только новые точки (около 1 КБ вместо ~100 КБ по сети).
-- **Значения графиков — 4 значащие цифры** (было 4 знака после запятой): полная история весит ~30 КБ по сети вместо ~100 КБ.
-- **Ответы HTTP сжимаются (gzip):** длинные истории графиков (`/api/stats/history/{k}`), скрипты и стили.
-- **Ответы на команды (Start, Pause, Step, Auto restart, Apply settings) больше не несут Global Info** (~260 КБ на каждый клик): страница получает его по WebSocket.
-- **Картинка мира в WebP q60 (method 4) вместо q80 (method 0):** на треть-половину меньше.
+- **Full-screen zoom skips world pictures and Global Info.** Hidden content cost about 200 KB/s. Leaving full screen immediately loads the latest picture and graphs. When nobody watches the world, the server skips drawing it. The admin page also stops polling Performance in full screen.
+- **Global Info sends incremental updates.** The full 400-point history arrives on the first message, after a world reset or when the page falls behind by more than a full history. Otherwise only new points arrive every 50 iterations (about 1 KB versus 100 KB on the wire).
+- **Graph values use four significant digits** in place of four decimal places, shrinking the full history from about 100 KB to 30 KB on the wire.
+- **HTTP responses use gzip** for long histories (`/api/stats/history/{k}`), scripts and styles.
+- **Start, Pause, Step, Auto restart and Apply settings** responses omit Global Info (about 260 KB per click). The WebSocket already supplies it.
+- **World pictures use WebP q60, method 4**, replacing q80, method 0 and saving a third to half the size.
 
 ## [0.3.6] — 2026-10-06
 
-### Вид мира
+### World views
 
-- **Фон у всех видов, кроме Environment view.** Где нет клетки, виден фон из трёх частей, каждая до 10 % яркости: вещества (цвет Environment view: R — BIOD, G — CO, B — O, в той же шкале), свет (жёлтый, полный при освещённости 20) и температура (белый, полный при 40). Шкалы света и температуры постоянные — по пределам настроек, поэтому видна и разница сверху вниз, и смена сезонов. Следы клеток гаснут к фону, а не к чёрному.
-- **Клетки ярче, чтобы выделяться на фоне.** Самый яркий канал цвета клетки не меньше 100 (тёмный цвет растягивается с тем же оттенком). Food type+mass: яркость от 40 % до 100 % (было от 20 %); Simple: от 40 % (было 10 %), полная по-прежнему к возрасту 45; Evolution tree: от 100 до 255 (было от 25); Sensor usage: основа 100 (было 50).
+- **Added a background to all modes except Environment view.** Three components each contribute up to 10% brightness at unoccupied locations. Substances use the Environment view scale (red BIOD, green CO, blue O), light is yellow at full strength at 20, and temperature white at 40. Fixed light and temperature scales based on the settings limits reveal vertical gradients and seasonal changes. Trails fade into the background.
+- **Brighter cells** stand out against the background. The brightest channel reaches at least 100, preserving hue. Food type+mass runs from 40% to 100% (previous minimum 20%). Simple starts at 40% (previously 10%) and still peaks at age 45. Evolution tree runs from 100 to 255 (previous minimum 25). Sensor usage starts at 100 (previously 50).
 
 ## [0.3.5] — 2026-10-05
 
-### Графики Global Info
+### Global Info graphs
 
-- **Клик по любому графику переключает период сразу у всех графиков** (20k → 100k → 1M); выбор запоминается в браузере. Раньше у каждого графика был свой период.
-- **График Metabolism вместо All mass:** доли клеток по метаболизму (ген 3), стопкой, как Food type: от тёмно-серого ×0,5 до жёлтого ×2,5. All mass всегда был ровной линией (масса в мире сохраняется). Графиков по-прежнему 20.
+- **Clicking any graph cycles the period for all graphs** (20k → 100k → 1M). The browser remembers the choice. Previously each graph had its own period.
+- **Metabolism replaces All mass.** Stacked shares by metabolism (gene 3) use the Food type layout and range from dark gray ×0.5 to yellow ×2.5. All mass stayed flat because the world conserves mass. There are still 20 graphs.
 
-### Баланс
+### Balance
 
-- **Детский модуль 14 (дешёвое содержание массы)** берёт 1 энергию за массу только в первую итерацию жизни, дальше 2 до взрослости. Раньше всегда 1.
-- **Взрослый модуль 43 (долгая жизнь при медленном метаболизме)** при метаболизме ×0,5 добавляет 40 к времени жизни вместо 100 (всего 80 вместо 140). При ×0,75 по-прежнему +20.
-- **Модуль на всю жизнь 63 (бесплатные сенсоры)** стоит 4 энергии за итерацию вместо 8: выгода от него неочевидна.
-- **Новые детские модули 18 и 19:** мелкая клетка без еды ходит намного дешевле, чтобы её искать. 18 — при массе меньше 3 ход дешевле на 30 (при `BIOMoveEn` = 30 по умолчанию бесплатный), 19 — при массе меньше 5 дешевле на 20. Сами модули энергии не стоят. Ген 13 теперь до 19.
+- **Child module 14 (cheap mass upkeep)** costs 1 energy for the first iteration of life and 2 thereafter until maturity. Previously it always cost 1.
+- **Adult module 43 (longer life at slow metabolism)** adds 40 to lifespan at ×0.5 instead of 100 (80 total, down from 140). At ×0.75 it still adds 20.
+- **All-time module 63 (free sensors)** costs 4 energy per iteration, down from 8 because its benefit was unclear.
+- **New child modules 18 and 19** help small hungry cells search for food. Module 18 reduces move cost by 30 below mass 3 (free at the default `BIOMoveEn` of 30). Module 19 reduces it by 20 below mass 5. Neither module has an upkeep cost. Gene 13 now goes up to 19.
 
 ## [0.3.4] — 2026-10-05
 
-### Графики Global Info
+### Global Info graphs
 
-- **Три периода у каждого графика:** 20 000, 100 000 и 1 000 000 итераций, по 400 точек. Первый, как и раньше, — точка на каждый замер (раз в 50 итераций), только точек 400 вместо 369 (было около 18 тыс. итераций); в длинных точка на 250 и 2 500 итераций — среднее замеров своего окна. **Клик по графику переключает его период** по кругу, выбор у каждого графика свой и запоминается в браузере. Период подписан в заголовке графика (`20k it`, `100k it`, `1M it`), подсказка на нём говорит, сколько итераций в точке. Длинные истории страница загружает отдельно (`GET /api/stats/history/{k}`), только когда график их показывает. Сброс мира очищает все три.
-- **Ось X с номерами итераций:** последняя точка теперь у правого края и подписана номером своей итерации, левее — круглые номера (`5k`, `10k`, `250k`…). Пока мир молод, левая часть графика пустая.
-- **Наведение мыши** показывает в заголовке итерацию и значение точки под курсором (у Mass, Food type и Predator types — доли слоёв в легенде).
-- **Новые графики:** Average Mass, Average Energy per 1 Mass, Average Health, Max evo. tree height (наибольшая высота дерева эволюции, рядом со средней), Rescued attacks (клетки, пережившие нападение; World cruelty считает их вместе с убитыми), All mass (всё вещество мира: CO, O, BIOD и биомасса — видно, сохраняется ли масса) и Born / died ratio — сколько клеток родилось на одну умершую за итерацию (если никто не умер, точки нет). У Born / died ratio пунктиром отмечена линия 1 (родилось столько же, сколько умерло); выше неё график зелёный, ниже красный. На графике Average Age теперь две линии на общей шкале: возраст живых клеток и средний возраст клеток, умерших за итерацию; в легенде их последние значения. «Energy and adults» с двумя линиями на разных шкалах разделён на Average Energy и Adult cells. Всего графиков 20.
-- **Все линейные графики нарисованы одинаково:** линия с заливкой, подписи и ось; цвет у каждого свой.
+- **Three periods per graph** cover 20,000, 100,000 and 1,000,000 iterations with 400 points each. The first takes one sample every 50 iterations, up from 369 points (about 18,000 iterations). Longer periods average samples over 250 or 2,500 iterations per point. **Click a graph to cycle its period.** The browser remembers each choice separately. The title shows `20k it`, `100k it` or `1M it`, with a tooltip giving iterations per point. The page fetches longer histories separately (`GET /api/stats/history/{k}`) only when displayed. Resetting the world clears all three.
+- **The X axis labels iterations.** The latest point sits on the right with its iteration number. Round numbers (`5k`, `10k`, `250k`…) appear to the left, with empty space for young worlds.
+- **Hovering** shows the iteration and value in the title. Mass, Food type and Predator types show layer shares in the legend.
+- **New graphs** include Average Mass, Average Energy per 1 Mass, Average Health, Max evo. tree height (alongside the mean), Rescued attacks (survivors, whom World cruelty counts alongside fatalities), All mass (CO, O, BIOD and biomass to check conservation) and Born / died ratio (births per death in the iteration, with gaps when no cells died). The ratio graph is green above a dashed line at 1 and red below it. Average Age now plots living cells and those that died that iteration on a common scale, with latest values in the legend. Split the dual-scale Energy and adults into Average Energy and Adult cells, bringing the total to 20.
+- **Line graphs share a consistent style** with area fill, labels and an axis, each in its own color.
 
-### Картинка мира
+### World picture
 
-- **Убраны виды Messages, Memory и Wars.** Осталось 8 видов. Сообщения и нападения каждой клетки видны в окне зума. Страница, которая после обновления восстанавливает убранный вид, получает первый (Environment view).
-- **Рендер в 4 раза быстрее:** все виды за 5 мс вместо 21 на мире из 180 тыс. клеток. Картинки хранятся по столбцам, как сам мир, поэтому снимок читается и картинки пишутся подряд; раньше каждый пиксель шёл в новую строку кэша. Нормировка яркости считается параллельно (1,6 мс вместо 6). Снимок мира, на время которого останавливается симуляция, короче на два поля: 4,5 мс вместо 6. Оставшиеся виды рисуются точно так же, как раньше.
+- **Removed Messages, Memory and Wars**, leaving eight views. Zoom shows individual messages and attacks. Pages restoring a removed view fall back to Environment view.
+- **Rendering is four times faster.** All views take 5 ms, down from 21 ms for 180,000 cells. Images use the world's column order, keeping reads and writes contiguous where each pixel once touched a new cache line. Parallel brightness normalization takes 1.6 ms instead of 6. Removing two fields from the snapshot reduced the simulation pause from 6 to 4.5 ms. Remaining views look identical.
 
-### Баланс: защита от химии
+### Chemical protection
 
-Защита от CO и O стала сильнее, от BIOD слабее. Числа — сколько вещества сверх `BioDef` (35 по умолчанию) клетка выносит без шока:
+CO and O protection increased and BIOD protection decreased. The table shows how much of each substance above `BioDef` (default 35) a cell tolerates without shock.
 
-| Источник | CO | O | BIOD | Было |
+| Source | CO | O | BIOD | Previous |
 |---|---|---|---|---|
-| ген 6 = 3 (Partially O,CO) | +3 | +3 | — | +2, +2 |
-| ген 6 = 4 (Partially BIOD) | — | — | +3 | +2 |
-| ген 6 = 5 (Partially O,CO,BIOD) | +2 | +2 | +1 | +1, +1, +1 |
-| взрослый 5, с рождения | +3 | +3 | +2 | BIOD +3 |
-| взрослый 5, у взрослой клетки ещё | +35 (`BioDef`) | +35 | +5 | BIOD +35 |
-| взрослый 17 (холод) | +10 | +10 | +5 | BIOD +10 |
-| детский 3 / 4 | +8 CO / +8 O | | | +5 |
-| детский 6 | +10 | +10 | +5 | BIOD +10 |
-| детский 13 | +5 | +5 | +3 | BIOD +5 |
+| Gene 6 = 3 (Partially O,CO) | +3 | +3 | — | +2, +2 |
+| Gene 6 = 4 (Partially BIOD) | — | — | +3 | +2 |
+| Gene 6 = 5 (Partially O,CO,BIOD) | +2 | +2 | +1 | +1, +1, +1 |
+| Adult 5, from birth | +3 | +3 | +2 | BIOD +3 |
+| Adult 5, additional at maturity | +35 (`BioDef`) | +35 | +5 | BIOD +35 |
+| Adult 17 (cold) | +10 | +10 | +5 | BIOD +10 |
+| Child 3 / 4 | +8 for 3 | +8 for 4 | — | +5 |
+| Child 6 | +10 | +10 | +5 | BIOD +10 |
+| Child 13 | +5 | +5 | +3 | BIOD +5 |
 
-Описания гена 6 в окне клетки теперь называют эти числа (раньше там было только «Partially»).
+Gene 6 descriptions in the cell window now give the actual values alongside “Partially”.
 
-### Баланс: аварийный модуль
+### Emergency module balance
 
-- **Аварийный модуль 1–3 (съесть свою массу ради энергии)** срабатывает только при массе больше двух зрелых (`BIOMatureAge × 2`, 12 по умолчанию; было больше 6).
+- **Emergency modules 1–3 (consume own mass for energy)** trigger only above twice the maturity mass (`BIOMatureAge × 2`, default 12, previously above 6).
 
 ## [0.3.3] — 2026-10-01
 
-Исправления по разбору `life.py`.
+Fixes following a review of `life.py`.
 
-### Веб-интерфейс
+### Web interface
 
-- **Окно зума и полный экран без координат** в углу: остались только кнопки.
-- **Выход из полного экрана возвращает окно зума таким, каким оно было.** Если окно зума рядом с картой мира закрыли, полный экран его открывает, а выход снова закрывает. Раньше после выхода окно зума всегда оставалось открытым. Состояние запоминается и после перезагрузки страницы.
-- **В полном экране выбранная клетка показывается в окне Current Cell справа вверху,** поверх мира. Крестик в окне снимает выбор и закрывает его.
-- **Телефоны и планшеты:** долгое нажатие работает как правая кнопка мыши (на карте мира переносит туда зум, в окне зума увеличивает клетки вдвое и обратно, в полном экране ставит зум центром в эту точку), щипок двумя пальцами меняет размер клеток (в полном экране как колесо мыши, в окне зума как правая кнопка). Зум двигается перетаскиванием пальцем, а не прокручивает страницу. Подсказки на сенсорных экранах говорят про нажатия, а не про кнопки мыши.
+- **Removed corner coordinates** in zoom and full screen, leaving just the buttons.
+- **Leaving full screen restores the previous zoom window state.** If the window beside the map was closed, full screen opens it and exiting closes it again. It used to stay open. The browser remembers the state across page reloads.
+- **Current Cell overlays the upper-right corner** in full screen. The close button clears the selection and closes the panel.
+- **Phones and tablets** support a long press for right-click (move zoom on the map, toggle double cell size in the zoom window, center on a point in full screen). Pinching changes cell size like the mouse wheel in full screen or right-click in windowed zoom. Dragging pans the zoom without scrolling the page. Touch hints now describe gestures.
 
-### Атаки и помощь соседям
+### Attacking and helping neighbors
 
-- **Что одна клетка делает с другой, вступает в силу сразу, вместе с пределами.** Раньше пределы срабатывали только в следующий ход клетки-жертвы, а если она уже сходила в этой итерации, то в следующей итерации. До тех пор она жила без здоровья или с энергией выше своего запаса. Теперь:
-  - урон соседу (яд 20, страж 71, прион 46 и защита 66 от него, вирус: заражение, неудачная попытка, защита 66) убивает сразу, когда здоровье кончилось: масса уходит в среду, как при любой смерти;
-  - энергия в подарок (модули 32, 63, 64) не поднимает энергию соседа выше его запаса (`масса × BIOStoreEn`);
-  - паразит (по типу питания и модуль 57) отнимает массу, и здоровье с запасом энергии жертвы сразу уменьшаются вместе с ней.
+- **Interactions with another cell now apply immediately, including limits.** Previously limits waited until the target's next turn, sometimes in the next iteration. Until then a cell could live with no health or hold excess energy.
+  - Damage kills a neighbor as soon as its health runs out, returning its mass to the environment. This covers poison 20, guard 71, prion 46 and defense 66 against it, plus virus infection, failed attempts and defense 66.
+  - Energy gifts (modules 32, 63 and 64) cannot exceed the recipient's storage limit (`mass × BIOStoreEn`).
+  - When a parasite (food type or module 57) takes mass, the victim's health and energy capacity drop immediately.
+- **Every kill leaves an attack flag** at the vacated location, shown in red in view 7 (Wars). Previously only predators and small predators set it. Killer 35, scavengers 55 and 56, module 58 and lethal viruses now do too.
+- **Prion 46 skips cells already carrying 46 in the second adult slot (gene 15).** Checking only gene 14 previously allowed repeat infections.
 
-- **Каждое убийство оставляет на освободившемся месте флаг атаки,** который вид 7 (Wars) рисует красным. Раньше его ставили только хищник и малый хищник, а убийца 35, падальщики 55 и 56, модуль 58 и вирус, убивший жертву, не ставили.
+### Modules
 
-- **Прион 46 не заражает клетку, у которой 46 стоит во втором взрослом гене (15).** Раньше проверялся только ген 14, и такую клетку заражали повторно.
+- **Child modules 11, 12 and 13 add their movement discount to all-time 46–50**, as child 16 does. They used to replace it, sometimes reducing it with 13. At `BIOMoveEn` = 30, all-time 50 with child 11 now costs 20 per move, down from 25.
+- **Child 9 (full healing for 20 energy)** considers the cell's available energy, including reserves. Previously it checked only this turn's income and hungry young cells with savings went untreated.
+- **Adult 8 (indefinite life for energy)** runs after the other adult module, taking lifespan changes from 6, 7, 17, 18, 30, 42 and 43 into account in either slot. Previously 8 in gene 14 could charge for old age before 6 in gene 15 extended life.
+- **Emergency modules 13–15 (full healing)** require 25 + mass in energy. They used to heal on credit and the negative balance immediately reduced health.
+- **Reproduction 2 and 8 (+1 child mass)** charge the child 20 energy only when it gets the extra mass. A parent short of mass or energy could previously produce a child with negative energy.
 
-### Модули
+### Balance
 
-- **Детские модули 11, 12 и 13 прибавляют свою скидку на движение к скидке all-time 46–50,** как детский 16. Раньше они её заменяли, а 13 мог даже уменьшить. Например, при `BIOMoveEn` = 30 ход клетки с all-time 50 и детским 11 стоит 20 (было 25).
+- **Metabolism has a greater effect on minimum temperature.** ×0.5 (code 0) lowers it by 6 instead of 5. ×2.5 (code 5) raises it by 4 instead of 3. Other shifts stay at −2 for ×0.75, +1 for ×1.5 and +2 for ×2.
 
-- **Детский 9 (полное восстановление здоровья за 20 энергии) смотрит на энергию, которая у клетки есть,** а не только на доход этой итерации. Раньше голодный детёныш с запасом энергии не лечился.
+### Sensors
 
-- **Взрослый 8 (бесконечная жизнь за энергию) срабатывает после второго взрослого модуля,** так что изменение времени жизни модулями 6, 7, 17, 18, 30, 42, 43 в другом гене учитывается всегда. Раньше 8 в гене 14 платил за старость раньше, чем 6 в гене 15 продлевал жизнь, и результат зависел от порядка генов.
+- **Sensors 194–196 (Friendly Biology around)** count only relatives for family 0. The mark 0 used to mean any family, so these cells (about 5% of living cells) treated every neighbor as kin.
+- **Sensor 81 (Can't perform movement)** is true only when the cell wanted to move and the destination was occupied. It used to fire for cells with no intention of moving.
 
-- **Аварийный модуль 13–15 (полное восстановление) работает, только если у клетки есть 25 + масса энергии.** Раньше он лечил в долг, а долг (отрицательная энергия) тут же списывался со здоровья.
+### Other changes
 
-- **Размножение 2 и 8 (+1 масса ребёнку) берут с ребёнка 20 энергии только вместе с массой.** Раньше 20 энергии снимались, даже если родителю не хватило массы или энергии на прибавку, и ребёнок мог родиться с отрицательной энергией.
-
-### Баланс
-
-- **Метаболизм сильнее сдвигает минимальную температуру:** ×0,5 (метаболизм 0) понижает её на 6 (было 5), ×2,5 (метаболизм 5) повышает на 4 (было 3). Остальные сдвиги прежние: ×0,75 −2, ×1,5 +1, ×2 +2.
-
-### Сенсоры
-
-- **Сенсоры 194–196 (Friendly Biology around) у клеток семьи 0 считают только родню.** Метка семьи 0 означала «любая семья», и такие клетки (около 5 % живых) считали своими всех соседей.
-
-- **Сенсор 81 (Can't perform movement) истинен, только если клетка хотела пойти, а место было занято.** Раньше он был истинен и у клетки, которая никуда не собиралась.
-
-### Прочее
-
-- **Мутация не попадает в ген 1 (метка семьи).** Его всё равно сразу пересчитывают из генов 3, 4, 14 и 15, так что 1/24 мутаций пропадала, а счётчик эволюции (EvoTree) рос.
-
-- **Сдвинувшаяся клетка отправляет сообщение один раз.** Если она уходила вперёд по ходу обхода, обход встречал её на новом месте второй раз, и сообщение получали и соседи нового места.
-
-- **Карточка Performance для админа** (под Global Info, после входа на `/admin`): куда уходит время итерации. Первый график — миллисекунды на итерацию по фазам, стопкой: сброс, жизнь, движение, диффузия, статистика, события окон зума, передача мира рендеру, ожидание блокировки, прочее. В заголовке последняя точка в мс и итерациях в секунду. Второй график — поток рендера: мс на отрисовку всех видов мира и доля итераций, которые он успел нарисовать. Точка каждые 50 итераций, история 369 точек, не сбрасывается при перезапуске мира. Данные отдаёт `GET /api/perf` (только для админа).
-
-- **Фаза жизни на четверть быстрее** (28 → 21 мс на тестовом мире из 65 тыс. клеток). Сенсоры больше не получают массивы мира, если смотрят только на саму клетку или на вещества под ней. Вызов функции с массивами Numba обставляет атомарными счётчиками ссылок, и сенсоры съедали 40 % фазы жизни. Мир с тем же seed от этого не меняется.
+- **Mutations skip gene 1** (family mark). Recalculating it from genes 3, 4, 14 and 15 immediately erased 1 in 24 mutations while still incrementing EvoTree.
+- **A moving cell sends its message once.** Moving ahead of the scan previously caused a second delivery to neighbors at the destination.
+- **Admin Performance card** below Global Info after signing in at `/admin`. The first graph stacks milliseconds per iteration by reset, life, movement, diffusion, statistics, zoom events, handing the world to the renderer, lock wait and other work. Its title shows the latest milliseconds and iterations per second. The second graph shows render time for all views and the share of iterations drawn. It keeps 369 points sampled every 50 iterations across world restarts. Data comes from admin-only `GET /api/perf`.
+- **Life phase time fell by a quarter** (28 to 21 ms for 65,000 cells). Sensors that inspect only the cell or local substances no longer receive world arrays. Numba's atomic reference counting on array arguments had made sensors consume 40% of this phase. The same seed produces the same world.
 
 ## [0.3.2] — 2026-09-30
 
-### Старт мира
+### World initialization
 
-- **Стартовые клетки получают случайными все гены, кроме температуры.** Раньше гены 8–11 (all-time модули, алгоритмы решений) и 16–24 (память, движение, общение, сенсоры) брались из конструктора ДНК, то есть были нулями, и эволюции приходилось изобретать их мутациями. Теперь с первой итерации у клеток есть модули, решения, память, движение, сообщения и сенсоры. Каждый из четырёх сенсоров пуст с вероятностью 1/2 (сенсоры стоят энергии), так что в среднем у клетки их два.
+- **Starting cells randomize every gene except temperature.** Genes 8–11 (all-time modules and decisions) and 16–24 (memory, movement, communication and sensors) previously took zeros from the DNA constructor and needed mutations to evolve. Cells can now use all of them from the first iteration. Each of four sensors has a 1/2 chance of being empty because sensors cost energy, averaging two per cell.
+- **More starting cells.** One in five spots is occupied on average, up from one in seven.
+- **The DNA constructor (Start random bio off) copies all genes 1–24.** It copied only 1–21 before, leaving sensors 2–4 (genes 22–24) empty.
 
-- **Стартовых клеток больше:** живая клетка в среднем в каждой пятой ячейке, раньше в каждой седьмой.
+### Lifespan
 
-- **Конструктор ДНК (Start random bio выключен) копирует все гены 1–24.** Раньше копировались только гены 1–21, а сенсоры 2–4 (гены 22–24) у стартовых клеток оставались пустыми.
+- **Narrowed the lifespan gap by metabolism (gene 3).** Slower cells live shorter lives and faster cells live longer than before. Extra Lifetime (`BIOLifeAdd`) still adds to each value.
 
-### Время жизни
-
-- **Время жизни по метаболизму (ген 3) выровнено.** Медленный метаболизм живёт меньше, быстрый — дольше, чем раньше. К каждому значению по-прежнему прибавляется настройка Extra Lifetime (`BIOLifeAdd`).
-
-  | Метаболизм | ×0.5 | ×0.75 | ×1 | ×1.5 | ×2 | ×2.5 |
+  | Metabolism | ×0.5 | ×0.75 | ×1 | ×1.5 | ×2 | ×2.5 |
   |---|---|---|---|---|---|---|
-  | Было | 64 | 32 | 16 | 8 | 4 | 2 |
-  | Стало | 40 | 24 | 16 | 12 | 8 | 4 |
+  | Before | 64 | 32 | 16 | 8 | 4 | 2 |
+  | After | 40 | 24 | 16 | 12 | 8 | 4 |
 
-  Модуль 43 по-прежнему добавляет медленному метаболизму +100 (×0.5) и +20 (×0.75).
+  Module 43 still adds 100 at ×0.5 and 20 at ×0.75.
 
-- **All-time модули 1–20 (Extra Lifetime) дают вдвое больше:** модуль N добавляет 2N времени жизни за те же N энергии в итерацию. Раньше давал N, и его почти не брали.
+- **All-time modules 1–20 (Extra Lifetime) give twice as much.** Module N adds 2N lifespan for the same N energy per iteration. It used to give N and saw little use.
 
-### Баланс модулей
+### Module balance
 
-- **Скидка на движение считается один раз.** Раньше число скидки в модуле вычиталось из цены хода дважды, теперь один раз, так что все скидки вдвое меньше. Цена хода при `BIOMoveEn` = 30 по умолчанию:
-  - all-time 46–50: 29…25 (было 28…20);
-  - детский 11: 25 (было 20), детский 12: 20 (было 10), детский 13: 27 (было 24);
-  - детский 16: на 3 меньше за каждого соседа-родственника (было 6).
+- **Movement discounts apply once.** Removing the double subtraction halves all discounts. At the default `BIOMoveEn` of 30, move costs are now as follows.
+  - All-time 46–50 cost 29…25 (previously 28…20).
+  - Child 11 costs 25 (previously 20), child 12 costs 20 (previously 10), child 13 costs 27 (previously 24).
+  - Child 16 saves 3 per related neighbor (previously 6).
 
-  Энергии для хода по-прежнему нужно на 10 больше его цены.
+  Moving still requires 10 energy above the price.
 
-- **Детские модули 11 и 12 (скидка на движение) подешевели:** 11 стоит 1 энергию за итерацию (было 2), 12 — 2 (было 3). Теперь они выгоднее all-time 46–50: скидку 5 детский 11 даёт за 1 энергию в итерацию, all-time 50 — за 4.
+- **Child movement modules 11 and 12 cost less.** Module 11 costs 1 energy per iteration instead of 2 and 12 costs 2 instead of 3. They now beat all-time 46–50 on upkeep. Child 11 gives a discount of 5 for 1 energy, while all-time 50 costs 4 for the same discount.
+- **Poisonous cells (adult 68) poison attackers.** Previously this covered only the predator and parasite food types and parasite module 57.
+  - Eating or killing the cell (predators, small predators, scavengers 55 and 56, killer 35) costs 2 health per unit of its mass.
+  - Biting it (parasites, module 57, vampire 48) costs 3 health.
 
-- **Ядовитая клетка (взрослый 68) отравляет любого, кто на неё напал.** Раньше яд срабатывал только против хищника и паразита по типу питания и паразита-модуля 57. Теперь:
-  - кто её съел или убил (хищник и малый хищник по типу питания, падальщики 55 и 56, убийца 35), теряет 2 здоровья за каждую единицу её массы;
-  - кто её кусает (паразит по типу питания, паразит-модуль 57, вампир 48), теряет 3 здоровья.
+  Viral reproduction and prion 46 are unaffected. Module 68 still protects against poisons 19, 20 and 58 and guard 71, which leave the cell alone.
 
-  Вирусам (размножение вирусом и прион 46) яд не вредит.
+### New module
 
-  Как и раньше, 68 защищает от ядов 19, 20, 58 и стража 71: они такую клетку не трогают.
+- **Child 17 enables hibernation.** With no food this iteration, health stays at least 1 for 5 energy. Hibernation stops once age exceeds lifespan. It cannot prevent outright removal by predators, scavengers, killers, module 58, a decision to die (gene 12) or division. A sleeping cell at 1 health is easy prey for scavengers 55 and 56 and small predators, and cannot move because movement requires more than 1 health.
 
-### Новый модуль
+There are now 18 child module values (0–17), making each slightly less likely in mutations.
 
-- **Детский 17 — спячка:** если в этой итерации клетке нечего есть, она не умирает: здоровье не опускается ниже 1, спячка стоит 5 энергии. Работает только до старости (пока возраст не превысил время жизни клетки), так что вечно спать нельзя. Не спасает от того, что стирает клетку целиком: хищников, падальщиков, убийцы, модуля 58, решения «умереть» (ген 12) и деления. Спящая клетка с 1 здоровьем — лёгкая добыча для падальщиков 55 и 56 и малого хищника, и двигаться она не может (для хода нужно больше 1 здоровья).
+### Other changes
 
-Детских модулей теперь 18 (0–17): каждый выпадает при мутации чуть реже.
-
-### Прочее
-
-- **Диффузия веществ в 5 раз быстрее:** каждая ячейка собирает прирост от соседей, а не раздаёт свой им, внутренняя часть мира считается без ветвлений и в `float32`. Диффузия трёх веществ: 13 → 2.6 мс, итерация примерно на 10 мс короче. Числа отличаются от прежних только в последних знаках (за 1000 шагов не больше 5·10⁻⁷ относительно), общее количество вещества сохраняется, баланс не изменился. Но мир с тем же seed теперь развивается не так, как раньше: мелкие отличия со временем нарастают.
+- **Substance diffusion is five times faster.** Each spot gathers contributions from neighbors. The interior runs without branches in `float32`. Diffusing all three substances takes 2.6 ms, down from 13 ms, cutting about 10 ms per iteration. Relative differences stay within 5 × 10⁻⁷ over 1,000 steps. Total substance and balance are preserved, though small differences accumulate and change the course of a world with the same seed.
 
 ## [0.3.1] — 2026-09-29
 
-### Баланс модулей
+### Module balance
 
-- **All-time модули 54–58 (поддержание массы) пересчитаны так, чтобы у каждого была своя ниша по массе клетки.** Расход за итерацию:
-  - **54:** `0.8 × масса` (раньше `1 + 0.8 × масса`), с массы 12 — на 1 больше;
-  - **55:** `1 + 0.6 × масса` (раньше `2 + …`), с массы 10 — `2 + 0.6 × масса`;
-  - **56:** `2 + 0.4 × масса` (раньше `3 + …`), с массы 8 — `3 + 0.4 × масса`;
-  - **57:** без изменений, `4 + 0.2 × масса`;
-  - **58:** чем тяжелее клетка, тем дешевле: 12 при массе до 10, 8 при 11–20, 6 при массе больше 20. Раньше он стоил 8 при любой массе.
+- **Rebalanced mass upkeep for all-time modules 54–58** to favor different mass ranges. Per-iteration costs are now as follows.
+  - **54** costs `0.8 × mass` (previously `1 + 0.8 × mass`), plus 1 from mass 12.
+  - **55** costs `1 + 0.6 × mass` (previously `2 + …`), rising to `2 + 0.6 × mass` from mass 10.
+  - **56** costs `2 + 0.4 × mass` (previously `3 + …`), rising to `3 + 0.4 × mass` from mass 8.
+  - **57** stays at `4 + 0.2 × mass`.
+  - **58** gets cheaper with mass. It costs 12 up to mass 10, 8 at 11–20 and 6 above 20. Previously it always cost 8.
 
-  Что выгоднее: при массе до 5 — 54, при 6 — 56, при 7–9 модули 55–57 почти равны, при 10–17 — 57, при 18–20 57 и 58 равны, с массы 21 — 58. Модуль 54 никогда не хуже, чем совсем без модуля. Модуль 58 для лёгких клеток дороже, чем без модуля, пока масса меньше 12, зато тяжёлая клетка платит всего 6. Молодые клетки с детским модулем 14 по-прежнему платят 1.
+  Module 54 wins up to mass 5, 56 at 6, and 55–57 are nearly tied at 7–9. Module 57 wins at 10–17 and ties 58 at 18–20. Module 58 wins from 21. Module 54 never costs more than having no module. Module 58 costs more than no module below mass 12 but heavy cells pay only 6. Young cells with child 14 still pay 1.
 
-- **Коллективные модули 37, 38, 39 и 42 считают кластер по родству.** В кластер входят живые соседи своей семьи (та же метка `DNA[1]`, по которой убийца 35 щадит своих, а модули 32, 33, 63, 64 помогают своим), с любыми модулями. Раньше считались соседи с любым коллективным модулем (37, 38, 39, 42, 63, 64), даже из чужой семьи. Теперь коллектив — это своя семья: чужие коллективные клетки рядом больше ничего не дают, зато помогают свои родственники без коллективных модулей. Сенсоры 197–199 («Collective Biology around») по-прежнему считают соседей с коллективными модулями, иначе они повторяли бы сенсоры 194–196 («Friendly Biology around»).
+- **Collective modules 37, 38, 39 and 42 now count relatives.** Clusters include living neighbors with the same `DNA[1]` family mark, regardless of modules. Killer 35 uses this mark to spare relatives and modules 32, 33, 63 and 64 use it to help them. Previously clusters included any neighbor with a collective module (37, 38, 39, 42, 63 or 64), even from another family. Now unrelated collective cells give no benefit, while relatives without collective modules help. Sensors 197–199 (Collective Biology around) still count neighbors with collective modules to stay distinct from 194–196 (Friendly Biology around).
 
-### Новые модули: у коллектива появились зубы
+### New modules for cooperation and defense
 
-Все новые коллективные модули считают соседей-родственников (та же семья `DNA[1]`, что и у 37, 38, 39, 42) и ничего не стоят.
+The new collective modules count related neighbors by `DNA[1]`, like 37, 38, 39 and 42, and have no upkeep cost.
 
-- **Детский 15 — коллективная защита:** −2 шока за каждого соседа-родственника (до −8).
-- **Детский 16 — коллективное движение:** ход стоит на 6 энергии меньше за каждого соседа-родственника. Со всех четырёх сторон клетку окружать нельзя, иначе ей некуда идти, так что скидка до 18: ход за 12 вместо 30.
-- **Взрослый 69 — одиночка-размножатель:** если вокруг никого нет, рождение стоит вдвое меньше энергии (125 вместо 250 по умолчанию). Пара к модулю 36 (одиночка): тот даёт энергию, пока клетка одна, этот удешевляет рождение.
-- **Взрослый 70 — коллективная защита:** −2 шока за каждого соседа-родственника (до −8).
-- **Взрослый 71 — коллективный страж:** если рядом есть родственники, каждую итерацию кусает соседа из чужой семьи. Жертва теряет 1 здоровье за каждого родственника вокруг стража, сам страж получает 3 шока, на 1 меньше за каждого родственника: с одним родственником укус −1 здоровья за +3 шока, с тремя — −3 здоровья за +1 шок. Защищённые от ядов клетки (детский 1, взрослые 3 и 68) неуязвимы. Цель выбирается так же, как у ядов и убийцы (сначала любимое направление): если там свой, укуса нет.
+- **Child 15, collective defense**, reduces shock by 2 per related neighbor, up to 8.
+- **Child 16, collective movement**, saves 6 energy per related neighbor. Moving requires an open spot, so at most three relatives can help, saving 18 for a move costing 12 instead of 30.
+- **Adult 69, solitary reproduction**, halves energy required for birth when alone (125 instead of 250 by default). It complements solitary module 36, which gives energy while alone.
+- **Adult 70, collective defense**, reduces shock by 2 per related neighbor, up to 8.
+- **Adult 71, collective guard**, bites an unrelated neighbor each iteration when relatives are present. The victim loses 1 health per relative around the guard. With one relative, the guard deals 1 damage and takes 3 shock. Each additional relative reduces shock by 1, so three relatives mean 3 damage for 1 shock. Poison defenses (child 1, adult 3 and 68) grant immunity. As with poisons and the killer, the preferred direction comes first. Choosing a relative cancels the bite.
+- **All-time 64, cuckoo**, costs 2 energy per iteration. Every cell sees the carrier as kin regardless of family. Its `DNA[1]` stays unchanged and it still recognizes only its own family and other cuckoos as relatives. Other cells treat it as follows.
+  - Killer 35, vampire 48, scavengers 55 and 56, parasite module 57 and guard 71 spare it.
+  - Modules 32, 33, 63 and 64 in other families help it.
+  - It counts toward other families' collective clusters and sensors 194–196 (Friendly Biology around).
 
-- **All-time 64 — кукушка** (2 энергии за итерацию): все клетки считают её своей, какая бы у неё ни была семья. Её `DNA[1]` не меняется, и сама она по-прежнему видит своими только свою семью (и других кукушек). Для всех остальных она родственник:
-  - её не трогают убийца 35, вампир 48, падальщики 55 и 56, паразит-модуль 57 и страж 71;
-  - ей помогают чужие 32, 33, 63 и 64;
-  - она входит в чужие кластеры коллективных модулей и в счёт сенсоров 194–196 («Friendly Biology around»).
+  Food-type predators and parasites, poisons 19 and 20 and viruses ignore kinship, so cuckoo offers no protection against them. The price is provisional.
 
-  От хищников и паразитов по типу питания, ядов 19 и 20 и вирусов она не защищает: они на родство не смотрят. Цена предварительная, будет балансироваться.
+There are now 17 child values (0–16), 72 adult values (0–71) and 65 all-time values (0–64). Each becomes slightly less likely in mutations. Sensors 197–199 (Collective Biology around) also recognize modules 70 and 71.
 
-Детских модулей теперь 17 (0–16), взрослых — 72 (0–71), all-time — 65 (0–64): каждый выпадает при мутации чуть реже. Сенсоры 197–199 («Collective Biology around») считают коллективными и модули 70 и 71.
+### Interface
 
-### Интерфейс
+- **Full-screen zoom** keeps only the zoom, top bar and status bar. Toggle it with Fullscreen in the top bar, ⛶ in the zoom window or F. Esc restores the normal view.
+  - **The page opens in full-screen zoom on the LifeGenes lettering** made of cells, like the enlarged logo in Delphi. Resizing keeps the center fixed.
+  - The mouse wheel switches between 24, 32, 48 and 64 px cells, anchoring the cell under the pointer. The view fits up to 6,000 cells (`ZOOM_MAX_CELLS`). Very large screens may show larger cells than requested.
+  - Right-click to center the cell under the pointer.
+- **Drag to pan** in either zoom mode. A click still selects a cell.
+- The server now accepts zoom width in columns (`zoom {cols}`) as well as rows. Uvicorn's permessage-deflate compresses zoom packets roughly fivefold. A 107 × 56 window drops from 136 KB to about 24 KB.
+- **Zoom events no longer flash in unison.** Births, blows, infections, deaths and red dots used to start together when a picture arrived, making the entire view blink several times a second at high refresh rates.
+  - Each cell's event has a random delay of up to half the frame interval, with the upper bound clamped to 250–700 ms.
+  - Red dots or death coincide with the attacker's strike. Dying cells appear alive until the fatal moment.
+  - Events last at least about 0.6 seconds. At higher frame rates they continue across frames without restarting.
+  - Red attack dots, turquoise infected membranes and message glows fade in and out. Continued hits or messages extend the effect. Each cell relocates its dots independently about once a second, previously every frame.
+  - Message glows pulse about once every 3 seconds, down from about seven times a second. Hit flashes and death rings after kills are dimmer and less red.
+- **Cell appearance in zoom** changed in several ways.
+  - Frequent birth trails are paler and more transparent.
+  - Curved translucent red-gray cracks replace straight black lines for partial health.
+  - Modules drift slowly inside idle cells. They stay fixed while moving and gradually resume drifting after a stop.
+  - Adult module mandibles and spikes grew from 0.7 to 0.9 times the size of food-type weapons.
+- **Weapons appear beneath the front of the membrane.**
+  - Large food-type weapons include paired red mandibles for predators and small predators and a single red spike for parasites.
+  - Smaller adult weapons sit on the side of their module. Killer 35 has mandibles, parasite 57 and energy vampire 48 a red spike, poisons 19 and 20 and guard 71 a green spike, and scavengers 55 and 56 three small spikes.
 
-- **Зум на весь экран.** На странице остаются только зум, верхняя панель и нижняя строка состояния. Включается и выключается переключателем Fullscreen в верхней панели, кнопкой ⛶ в окне зума или клавишей F; Esc возвращает обычный вид.
-  - **Страница открывается сразу в полноэкранном зуме, на надписи LifeGenes** из клеток, как Delphi-оригинал начинал с увеличенного логотипа. При смене размера окна зума его центр остаётся на месте.
-  - Размер клетки — 24, 32, 48 или 64 px, меняется колесом мыши, клетка под курсором остаётся на месте. Клеток столько, сколько помещается на экран, но не больше 6000 за раз (`ZOOM_MAX_CELLS`): на очень большом экране клетки будут крупнее выбранного.
-  - Правый клик ставит в центр клетку под курсором.
-- **Зум можно двигать мышью** в любом режиме: перетаскивание сдвигает окно, простой клик по-прежнему выбирает клетку.
-- Сервер принимает размер окна зума в колонках (`zoom {cols}`), а не только в строках. Пакет зума сжимается при передаче (permessage-deflate, uvicorn включает его сам) примерно в 5 раз: окно 107×56 клеток — 136 КБ без сжатия и около 24 КБ со сжатием.
-- **События в зуме больше не вспыхивают все разом.** Раньше рождения, удары, заражения, смерти и красные точки у всех клеток начинались одновременно, с приходом картинки, и при частом обновлении окно мигало целиком несколько раз в секунду.
-  - Событие каждой клетки начинается со своей случайной задержкой: до половины интервала между картинками, но не меньше 250 и не больше 700 мс.
-  - Жертва получает красные точки или умирает в момент удара нападающего. Умирающая клетка видна живой до своего момента смерти.
-  - Событие длится не меньше ~0.6 с, даже если картинки приходят чаще. Тогда оно доигрывает на следующих картинках и не начинается заново, пока не закончится.
-  - Красные точки удара, бирюзовая мембрана заражённой клетки и свечение сообщения плавно появляются и гаснут. Пока удары или сообщения продолжаются, они не перезапускаются, а продлеваются. Красные точки меняют места раз в ~1 с, каждая клетка в своё время; раньше они менялись с каждой картинкой.
-  - Свечение сообщения пульсирует раз в ~3 с (было ~7 раз в секунду). Вспышки ударов и кольца смерти от убийства тусклее и менее красные.
-- **Клетки в зуме:**
-  - след рождения бледнее и прозрачнее: рождения случаются постоянно и не должны отвлекать;
-  - неполное здоровье показывают изогнутые красно-серые полупрозрачные трещины вместо прямых чёрных линий;
-  - модули внутри клетки, которая стоит на месте, медленно плавают; на ходу они неподвижны, а после остановки начинают плавать не сразу, а постепенно;
-  - мандибулы и шипы взрослых модулей крупнее: 0.9 от оружия питания, а не 0.7.
-- **Оружие в окне зума.** Спереди клетки, из-под мембраны, видно, чем она нападает:
-  - по типу питания, крупно: хищник и малый хищник — две красные мандибулы, паразит — один красный шип;
-  - по взрослому модулю, мельче и сбоку, со стороны своего модуля: убийца 35 — мандибулы, паразит 57 и энергетический вампир 48 — красный шип, яды 19, 20 и страж 71 — зелёный шип, падальщики 55 и 56 — три маленьких шипа.
+  Weapons rotate with the cell and dim as energy falls.
+- **Attack animation.** A stationary attacker turns to the target and strikes with the weapon it used. Mandibles open wide and snap shut. Spikes shoot out and retract. A food attack takes priority when both food and module attacks occur between frames. The server reports the weapon in `kind` (predator or parasite feeding, poison, killer, scavenger or parasite module).
+- Added weapon and attack examples to `/v2-lab.html`.
 
-  Оружие поворачивается вместе с клеткой и темнеет вместе с ней, когда у клетки мало энергии.
-- **Анимация атаки.** Клетка, которая атаковала, не сдвинувшись с места, сначала поворачивается к жертве, потом бьёт тем оружием, которым атаковала: мандибулы широко раскрываются и схлопываются, шип выстреливает вперёд и возвращается. Если за время между картинками клетка атаковала и питанием, и модулем, показывается атака питанием. Сервер передаёт в событии атаки, чем она сделана (`kind`: питание хищника или паразита, яд, убийца, падальщик, паразит-модуль).
-- На странице `/v2-lab.html` появились примеры оружия и атак.
+### World
 
-### Мир
+- **First world parameters** changed.
+  - **`Sun_Down` is 0** (previously 4). Light falls linearly from 10 at the top to 0 at the bottom, with seasons adding ±2. In the dark season the bottom fifth receives no light, so CO → O plants cannot feed there.
+  - **`BIOVirusVictimLifeDec` is 2** (previously 3). Converted cells lose 2 health instead of 3, making new viruses healthier and slightly more likely to spread.
 
-- **Параметры первого мира:**
-  - **`Sun_Down` 0** (было 4). Нижняя строка мира теперь без света: освещённость линейно падает от 10 вверху до 0 внизу, сезоны добавляют ±2. В тёмный сезон нижняя пятая часть мира остаётся совсем без света, растения CO→O там не питаются.
-  - **`BIOVirusVictimLifeDec` 2** (было 3). Клетка, которую вирус заразил и переписал в вирус, теряет 2 здоровья вместо 3: новые вирусы рождаются здоровее и распространяются немного легче.
+  Random restarts still draw `Sun_Down` from 0–7 and take `BIOVirusVictimLifeDec` from Settings.
 
-  Restart со случайными параметрами по-прежнему выбирает `Sun_Down` случайно (0–7), а `BIOVirusVictimLifeDec` берёт из настроек.
+### Other changes
 
-### Прочее
-
-- Таблица долей массы для модулей 54–57 больше не параметр мира (`EnvP.ConstDNA13`, название из Delphi, к гену 13 отношения не имело), а константа `MASS_UPKEEP_SHARE` в `constants.py`.
+- Moved the mass share table for 54–57 from the world parameter `EnvP.ConstDNA13` (a Delphi name unrelated to gene 13) to `MASS_UPKEEP_SHARE` in `constants.py`.
 
 ## [0.3.0] — 2026-09-28
 
-### Баланс модулей
+### Module balance
 
-- **Ослаблены агрессивные взрослые модули 19, 20 и 35.** Эволюция выбирала их чаще всех: яд был бесплатным и вдобавок защищал своего носителя.
-  - **19 (энергетический яд):** с шансом 1 из 2 забирает у соседа `ModEnergy × 4` энергии (16 по умолчанию) и больше не отнимает здоровье. Раньше было `ModEnergy × 3` и 1 здоровья.
-  - **20 (сильный яд):** срабатывает с шансом 1 из 2, а не каждую итерацию. Отнимает у соседа 3 здоровья, энергию больше не трогает, а отравитель получает +3 шока (раньше `ModEnergy × 6` энергии и 2 здоровья за +2 шока).
-  - Каждый яд защищает только от себя: носитель 19 беззащитен перед 20 и наоборот. Раньше любой из них защищал от обоих.
-  - **35 (убийца):** срабатывает с шансом 1 из 2 и уже при доходе больше 20 энергии за итерацию (было 26). Шок убийцы растёт с массой жертвы: 2 + 1 за каждые 2 единицы массы (было всегда 2). Убить крупную клетку теперь опасно для самого убийцы.
-- **All-time модули 1–20** (дополнительное время жизни, +1…+20 к максимальному возрасту) стоят 1 энергию за итерацию на каждую единицу возраста вместо 2: модуль N стоит N вместо 2N. Раньше их почти никто не выбирал.
-- **All-time модуль 58** (бесплатное поддержание массы) стоит 8 энергии за итерацию вместо 5. Раньше он был выгоднее всех модулей 54–57 при любой массе больше 5. Теперь без модуля выгоднее до массы 8, а модуль 57 — до массы 20, так что 58 нужен только тяжёлым клеткам.
-- **Новый детский модуль 14: дешёвое поддержание массы до взросления.** Сам модуль ничего не стоит. Пока клетка молода, она платит за массу 1 энергию за итерацию при любой массе, вместе с all-time модулями 54–58 (им 1 вместо их обычной цены). Экономия за юность — 10–55 энергии при настройках по умолчанию (до 77 вместе с модулем 58), больше в мирах с высоким `BIOMatureEn`. Клетке массой 1 он ничего не даёт: она и так платит 1. Клеткам без взрослых модулей тоже почти ничего: они взрослеют сразу. Детских модулей теперь 15 (0–14), поэтому каждый выпадает при мутации чуть реже.
+- **Weakened aggressive adult modules 19, 20 and 35.** Evolution favored these most often because poison was free and also protected its carrier.
+  - **19 (energy poison)** has a 1 in 2 chance of draining `ModEnergy × 4` energy (16 by default) from a neighbor without damaging health. Previously it took `ModEnergy × 3` and 1 health.
+  - **20 (strong poison)** fires with probability 1/2 instead of every iteration. The neighbor loses 3 health and no energy. The attacker takes +3 shock. Previously it cost +2 shock to drain `ModEnergy × 6` energy and 2 health.
+  - Each poison protects only against itself. Previously either granted immunity to both.
+  - **35 (killer)** fires with probability 1/2 at an income above 20 energy per iteration (previously 26). Shock starts at 2 and increases by 1 per 2 mass of the victim (previously always 2), making large targets risky.
+- **All-time modules 1–20** (+1…+20 maximum age) cost 1 energy per extra unit of lifespan per iteration, down from 2. Module N costs N instead of 2N. Previously almost no cells used them.
+- **All-time module 58 (free mass upkeep)** costs 8 energy per iteration, up from 5. Previously it beat 54–57 at every mass above 5. Now going without a module is cheaper up to mass 8 and 57 is better up to 20, leaving 58 for heavy cells.
+- **New child module 14 reduces mass upkeep until maturity.** The module itself is free. Young cells of any mass pay 1 energy per iteration for upkeep, overriding the usual price of all-time modules 54–58. This saves 10–55 energy during youth at default settings (up to 77 with 58), more in worlds with high `BIOMatureEn`. Mass 1 cells already pay 1, and cells without adult modules mature immediately, so they gain little or nothing. There are now 15 child values (0–14), making each slightly less likely in mutations.
 
-### Интерфейс
+### Interface
 
-- **Нижняя панель всегда видна** и остаётся внизу окна при прокрутке. В неё переехало всё, что раньше выводилось поверх мира: плашки состояния (сезон, поток веществ, нет вирусов, гравитация, нет хищников, ошибки — последняя выделена красным) и сообщение (Run/Pause, режим отображения после клика, подсказки, ошибки). Картинка мира больше ничем не закрыта. Длинное сообщение обрезается многоточием, полный текст — во всплывающей подсказке.
-- **Клетка крупным планом в панели Current Cell**, между значениями среды и значениями клетки. Рисуется так же, как в окне зума: тело, мембрана, модули, глаза, фон из химии и света. Обновляется вместе с панелью. Сервер отдаёт её в данных панели (`cell.view`: запись клетки в формате зума вместе с 8 соседями).
-- **Окна с вкладками больше не меняют размер** при переключении вкладок: Current Cell → Details и Settings занимают размер самой большой вкладки. Если он не помещается на экране, появляется прокрутка.
-- **Свет в фоне окна зума.** Фон клетки — химия плюс белый солнечный свет её строки: при свете 12 и больше +30% белого, при свете 0 фон как раньше, только химия. Свет приходит в заголовке пакета зума (`sun`, по значению на строку).
-- **Плавная анимация в окне зума.** Клетка движется всё время между картинками (интервал из Frame interval или больше, если мир считается медленнее), а не делает рывок с паузой. Кривая мягкая с обоих концов, но клетка, которая идёт без остановок, между картинками почти не замедляется. Поворот, рождение, атака, заражение и смерть занимают свою долю этого времени (с верхним пределом). Если картинка пришла раньше, чем закончилась анимация, клетка продолжает движение с того места, где она нарисована, без скачка.
+- **The footer stays visible while scrolling.** It now carries the badges for season, substance flow, no viruses, gravity, no predators and errors (red), plus Run/Pause, view names after clicks, hints and errors. The world picture stays unobstructed. Long messages end in an ellipsis with the full text in a tooltip.
+- **Current Cell shows a close-up** between the environment and cell readings. It updates with the panel and uses the zoom rendering for the body, membrane, modules, eyes, chemicals and light. The server includes `cell.view` (the cell and its eight neighbors in zoom format).
+- **Tabbed windows keep their size.** Current Cell → Details and Settings use the largest tab's dimensions and scroll if space runs out.
+- **Sunlight in zoom backgrounds.** The chemical background gains up to 30% white at light 12 or higher. At 0 it shows only chemicals. The zoom packet header includes `sun`, one value per row.
+- **Smooth zoom animation.** Movement fills the interval between pictures (Frame interval or longer if simulation is slower). Both ends ease gently, with little slowdown for continuous moves. Turns, births, attacks, infections and deaths take bounded fractions of that time. An early frame continues movement from the drawn position without jumping.
 
-### Прочее
+### Other changes
 
-- **Проект отделён от Delphi-оригинала** (2026-09-28). Теперь это самостоятельный потомок LifeUltraLite со своими правилами, логикой и балансом. Код и тесты больше не читают исходники Delphi: удалены генератор таблиц `pascal_consts.py` и тесты, сверявшие с ними `constants.py` и окно Settings, а из схемы настроек убраны имена контролов Delphi. `constants.py` теперь обычный код. Спецификации порта, его планы и `docs/delphi-bugs.md` оставлены как архив.
-- Окно клетки показывает расход энергии так же, как его считает симуляция: на массу (с учётом модулей 58 и детского 14), на all-time модули 45 и 46–50 и на детские модули 1 и 2. Раньше там оставались цены Delphi.
+- **LifeGenes became independent of the Delphi original** on 2026-09-28. This descendant of LifeUltraLite now has its own rules, logic and balance. Code and tests no longer read Delphi sources. Removed the `pascal_consts.py` table generator, tests comparing `constants.py` and Settings with Delphi, and Delphi control names in the settings schema. `constants.py` is now regular code. The port specifications, plans and `docs/delphi-bugs.md` remain as archives.
+- The cell window now uses the simulation's energy costs for mass (including module 58 and child 14), all-time 45 and 46–50 and child 1 and 2. It previously showed Delphi prices.
 
 ## [0.2.0] — 2026-09-27
 
-### Баланс модулей (отличия от Delphi)
+### Module balance changes from Delphi
 
-- **Детские модули 1 и 2** (защита от хищников и ядов, защита от вирусов) стоят 1 энергию за единицу массы за итерацию вместо 10. Маленьким клеткам защита почти ничего не стоит, клетке массой больше 10 — дороже, чем раньше.
-- **Взрослый модуль 24** гасит 6 единиц шока за итерацию вместо 25.
-- **Взрослый модуль 25** даёт 12 энергии за съеденную единицу своей массы (`BIOEX div 3 + ModEnergy`) вместо 16. Модуль 65 (то же самое, но только без еды) по-прежнему даёт 16.
-- **All-time модули 42–44** гасят 2 / 4 / 6 единиц шока вместо 1 / 2 / 3, цена прежняя: 2 / 4 / 6 энергии за итерацию.
-- **All-time модуль 45** гасит половину шока за 8 энергии за итерацию вместо 12.
-- **All-time модули 46–50** (скидка на движение) стоят на 1 энергию за итерацию меньше: 46 теперь бесплатный (ход стоит 28 вместо 30), 47…50 — 1…4 вместо 2…5.
+- **Child modules 1 and 2** (predator and poison defense, virus defense) cost 1 energy per mass per iteration instead of a flat 10. Small cells pay very little and cells above mass 10 pay more than before.
+- **Adult module 24** absorbs 6 shock per iteration, down from 25.
+- **Adult module 25** yields 12 energy per unit of its own mass consumed (`BIOEX div 3 + ModEnergy`), down from 16. Module 65 (the same, only when hungry) still yields 16.
+- **All-time modules 42–44** absorb 2, 4 and 6 shock, up from 1, 2 and 3. Costs remain 2, 4 and 6 energy per iteration.
+- **All-time module 45** absorbs half the shock for 8 energy per iteration, down from 12.
+- **All-time modules 46–50** (movement discounts) cost 1 less energy per iteration. Module 46 is free (a move costs 28 instead of 30). Modules 47–50 cost 1–4 instead of 2–5.
 
-### Мир
+### World
 
-- **Параметры первого мира жёстче, чем в Delphi:** `Temp_Down` 10 (было 20), `Sun_Down` 4 (было 6), сезоны включены (были выключены), `SeasonTemp` и `SeasonSun` 2 (было 1), `SeasonIts` 2000 (было 1000). Низ мира холоднее и темнее, температура и свет меняются по сезонам. Изменено 2026-09-26, записано в этой версии.
+- **Harsher first world than Delphi.** `Temp_Down` is 10 (previously 20), `Sun_Down` 4 (previously 6), seasons enabled (previously off), `SeasonTemp` and `SeasonSun` 2 (previously 1), and `SeasonIts` 2,000 (previously 1,000). The bottom is colder and darker. Temperature and light vary with the seasons. Changed on 2026-09-26 and recorded in this release.
 
-### Интерфейс
+### Interface
 
-- Версия порта видна рядом с логотипом и в окне About. Появился этот файл.
-- **Страница DNA statistics** (`/dna.html`, пункт Help → DNA statistics). Показывает, как живые клетки используют каждый ген, — для анализа баланса.
-  - Для каждого значения гена: доля клеток и их средние энергия, масса, возраст и доля взрослых.
-  - Модули считаются по носителям: ген 8 вместе с 9, ген 14 вместе с 15, сенсоры 21–24 вместе. Клетка с модулем в обоих генах считается один раз.
-  - Гены 16–19 разбиты на половины по 4 бита, решающие гены 10 и 11 показаны по битам, ген 1 — как самые крупные семьи.
-  - Фильтры по типу питания и возрасту (молодые / взрослые), сортировка, таблица для каждой диаграммы.
-  - Статистика не обновляется сама: это снимок мира на момент загрузки или нажатия Refresh (`/api/dna-stats`).
+- Added the port version beside the logo and in About, and started this changelog.
+- **DNA statistics** (`/dna.html`, Help → DNA statistics) shows how living cells use each gene for balance analysis.
+  - Each gene value shows population share, mean energy, mass, age and adult share.
+  - Counts group genes 8 and 9, 14 and 15, and sensors 21–24 by carrier. A cell with the same module in both slots counts once.
+  - Genes 16–19 split into 4-bit halves, decision genes 10 and 11 show individual bits, and gene 1 shows the largest families.
+  - Added food and life stage filters (young or adult), sorting and a table for each chart.
+  - Data is a snapshot at page load or on Refresh (`/api/dna-stats`), with no automatic updates.
 
-### Прочее
+### Other changes
 
-- Сценарные тесты `test_life.py` держат в своей фикстуре мягкую среду Delphi (без сезонов, тёплый и светлый низ), чтобы проверять логику клетки, а не настройки мира.
-- Описания генов в окне клетки поправлены под новые значения модулей.
+- The `test_life.py` scenario fixture keeps Delphi's mild environment (no seasons, a warm and bright bottom) to isolate cell behavior from world settings.
+- Updated gene descriptions in the cell window to match the new module values.
 
 ## [0.1.0] — 2026-09-26
 
-Первая версия порта Delphi LifeGenes 1.01 Beta: симуляция на Python/Numba, Settings, Global Info и графики, многоклиентский веб-интерфейс с отдельным окном зума и клетками v2 (задачи `spec.md` и `spec2.md`, этапы в `docs/PLAN.md` и `docs/PLAN2.md`). Исправленные ошибки Delphi и сознательные отличия перечислены в `docs/delphi-bugs.md`.
+First port of Delphi LifeGenes 1.01 Beta. It includes a Python/Numba simulation, Settings, Global Info and graphs, and a multi-client web interface with a separate zoom window and v2 cells. See `spec.md` and `spec2.md` for the tasks, `docs/PLAN.md` and `docs/PLAN2.md` for the stages, and `docs/delphi-bugs.md` for Delphi fixes and intentional differences.

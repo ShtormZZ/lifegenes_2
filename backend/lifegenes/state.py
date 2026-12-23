@@ -84,6 +84,12 @@ ENVP_DTYPE = np.dtype([
     ("BIOVirusVictimLifeDec", np.uint8),
     ("BIOVirusVictimDeathChance", np.uint8),
     ("BIOTempPenalty", np.uint8),
+    # messages are sent and paid for but never delivered: a test of whether cells use them
+    # (user decision, 2026-10-26)
+    ("NoMessages", np.bool_),
+    # the world restarts with random parameters after this many iterations, 0: never
+    # (user decision, 2026-10-27); random parameters keep it
+    ("RestartAfter", np.int32),
 ])
 
 

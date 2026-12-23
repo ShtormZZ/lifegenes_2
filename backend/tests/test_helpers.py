@@ -304,3 +304,18 @@ def test_action_pixels():
     assert not h.GetActionPixIn(5, 1, 1, 0, 0, 0)
     assert h.GetActionPixIn(9, 5, 0, 0, 0, 33)
     assert h.GetActionPixIn2(5, 9, 21) and h.GetActionPixIn3(1, 5, 4)
+
+
+@pytest.mark.parametrize("dec, sensors, kept", [
+    (0b0001, (0, 5, 5, 5), False),          # SENSOR1, disabled
+    (0b0001 | 128, (0, 5, 5, 5), False),    # NOT(SENSOR1): still never true
+    (0b0101 | 16, (0, 5, 0, 5), False),     # SENSOR1, SENSOR3 and MEMORY: both off
+    (0b0101, (0, 5, 7, 5), True),           # one of them on: as before
+    (64, (0, 0, 5, 5), False),              # SENSOR1 with SENSOR2, both off
+    (64, (5, 0, 0, 0), True),
+    (16 | 32 | 128, (0, 0, 0, 0), True),    # no sensors: Memory, Message
+    (0, (5, 5, 5, 5), True),                # 0 stays 0
+])
+def test_decision_on_disabled_sensors_is_never_true(dec, sensors, kept):
+    # user decision, 2026-10-26
+    assert h.DEC_Effective(dec, *sensors) == (dec if kept else 0)

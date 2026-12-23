@@ -23,7 +23,7 @@ def test_submit_draws_all_modes(wf):
     w = World()
     put(w, 5, 5, dna={2: 2}, Mass=2)
     w.Its = 7
-    assert wf.submit(w, 1)
+    assert wf.submit(w)
     assert wf.wait(0, 30)
     assert wf.version == 1 and wf.its == 7
     assert wf.pics[1, 4, 4].any() and not wf.pics[1, 10, 10].any()   # food type + mass view
@@ -39,16 +39,16 @@ def test_a_submit_while_busy_asks_for_a_refresh(wf, monkeypatch):
     release = threading.Event()
     drawing = threading.Event()
 
-    def slow_draw(pics, snap, rows, evo):
+    def slow_draw(pics, snap, rows):
         drawing.set()
         release.wait(10)
 
     monkeypatch.setattr(F, "VisualizeAll", slow_draw)
     w = World()
-    assert wf.submit(w, 1)
+    assert wf.submit(w)
     assert drawing.wait(10)
-    assert not wf.submit(w, 1)                     # busy: skipped, but remembered
+    assert not wf.submit(w)                     # busy: skipped, but remembered
     assert not wf.refreshed.is_set()
     release.set()
     assert wf.refreshed.wait(10)                   # the engine is asked for the world again
-    assert wf.submit(w, 1)                         # and the render thread takes it
+    assert wf.submit(w)                         # and the render thread takes it

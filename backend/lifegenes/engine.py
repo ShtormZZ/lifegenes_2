@@ -19,22 +19,28 @@ import time
 from collections import deque
 
 from .constants import EnvX, EnvY
-from . import dnastats
-from .cellinfo import cell_at, cell_info_form, show_bio_info, zoom_cell_at
-from .environment import ReCalcDNAConsts, ReCalcEnv
+from . import dnastats, track
+from .cellform import cell_info_form
+from .cellinfo import cell_at, show_bio_info, zoom_cell_at
+from .environment import CoolDown, ReCalcDNAConsts, ReCalcEnv
 from .frames import ENCODERS, WorldFrames
 from .perf import Perf
 from .render import DEFAULT_QUALITY, WEBP_LEVELS, View, warm_up_render
 from .zoom2 import CELL_DTYPE
 from .settings import apply_settings, read_settings, validate
 from .simulation import Simulation
-from .stats import F_EVO_MAX
 
 log = logging.getLogger(__name__)
 
 COMMANDS = ("start", "pause", "step", "restart", "doomsday")
 
 # Season icon index as in Delphi's ImageList2 (reconstructed from ReCalcEnv).
+# Restart the world after: Doomsday this many iterations before the restart (user
+# decision, 2026-10-27)
+DOOMSDAY_BEFORE_RESTART = 2000
+# ... and from this many before it, light and temperature -1 every COOL_DOWN_EVERY
+COOL_DOWN_BEFORE_RESTART = 1000
+COOL_DOWN_EVERY = 100
 SEASON_NAMES = {0: "winter", 1: "spring", 2: "summer", 3: "autumn"}
 
 # The world view is drawn after every iteration only while someone watches: a frame was
@@ -80,16 +86,31 @@ def server_ms(mono=None):
     return round(((time.monotonic() if mono is None else mono) + _EPOCH) * 1000, 1)
 
 
-def cells_packet(v, sl, events, sun, its, at):
+def cells_packet(v, sl, events, sun, its, at, sel=None):
     """(meta, bytes) of a v2 zoom packet of View `v` from what was taken under the lock:
     zoom_slice, take_events, zoom_sun, the iteration and when (`at`, server_ms: the page
-    plays the packets by it)."""
+    plays the packets by it), and the selected cell then (`sel`: (x, y), None: none; the
+    page marks it with the packet, so the mark goes with the followed cell)."""
     data = v.cells_packet(sl, events)
     W = sl[0][0]
     meta = {"kind": "zoom", "vis": "v2", "fmt": "cells", "count": 1, "its": its, "at": at,
             "x0": sl[2], "y0": sl[3], "w": W.shape[0], "h": W.shape[1],
-            "stride": CELL_DTYPE.itemsize, "sun": sun}
+            "stride": CELL_DTYPE.itemsize, "sun": sun,
+            "sel": None if sel is None else {"x": sel[0], "y": sel[1]}}
     return meta, data
+
+
+def _selection(v):
+    """(x, y) of View `v`'s selected cell, None without one."""
+    return (v.cell_x, v.cell_y) if v.cell_on else None
+
+
+def _track_state(v):
+    """How View `v` follows its selection (track.py): {"following": a living cell,
+    "dead": it has died and its last state is shown, "note": what has become of it}."""
+    note = v.cell_note
+    return {"following": v.cell_track, "dead": v.cell_dead is not None,
+            "note": note and note["text"], "kind": note and note["kind"]}
 
 
 def hint_message(its, message):
@@ -137,6 +158,7 @@ class Engine:
         self.speed = 0.0              # iterations per second
         self._w_reset = False
         self._season = None           # Delphi SeasVis
+        self._doom_end = 0            # the Doomsday button: Its its cooling down ends at
         self._lock = threading.Lock()         # guards self.sim
         self._cond = threading.Condition()    # guards the command queue
         self._commands = deque()
@@ -309,15 +331,25 @@ class Engine:
             "no_viruses": not bool(P["isViruses"]),
             "gravity": bool(P["Gravity"] > 0),
             "no_predators": not bool(P["DNAFoodTypeOn"][3]),
+            "no_messages": bool(P["NoMessages"]),
+            "restart_after": int(P["RestartAfter"]),
             "errors": bool(self.sim.errors_warning),
         }
         st["stats_version"] = self.sim.stats.version
 
     def _cell(self, c):
-        """The Current Cell panel of client `c`, None without a selection. Caller holds
-        the lock."""
+        """The Current Cell panel of client `c`, None without a selection: the followed
+        cell, or its last state once it has died (track.py). Caller holds the lock."""
         v = c.view
-        return show_bio_info(self.sim.world, v.cell_x, v.cell_y) if v.cell_on else None
+        if not v.cell_on:
+            return None
+        if v.cell_dead is not None:
+            info = dict(v.cell_dead[0])
+        else:
+            info = show_bio_info(self.sim.world, v.cell_x, v.cell_y)
+        if info is not None:
+            info["track"] = _track_state(v)
+        return info
 
     def status(self, cid=None, stats_version=None, stats=False):
         """Engine state, and the view and selected cell of client `cid`. With `stats`, the
@@ -422,8 +454,9 @@ class Engine:
                     sun = v.zoom_sun(self.sim.world) if v2 else None
                     its = int(self.sim.world.Its)
                     at = server_ms()
+                    sel = _selection(v)
                 if v2:
-                    meta, data = cells_packet(v, sl, events, sun, its, at)
+                    meta, data = cells_packet(v, sl, events, sun, its, at, sel)
                 else:
                     frames = v.zoom_frames(sl)
                     data = ENCODERS[fmt](frames)
@@ -458,7 +491,7 @@ class Engine:
                 caption = "Cell info"
                 cx, cy = cell_at(v, x, y, self.sim.world.BioMass)
                 if 0 < cx <= EnvX and 0 < cy <= EnvY:
-                    v.select(cx, cy)
+                    self._select(v, cx, cy)
             else:
                 caption = v.click(x, y, button)
         if caption:
@@ -471,16 +504,17 @@ class Engine:
         c = self.client(cid)
         cx, cy = zoom_cell_at(c.view, x, y)
         if 0 < cx <= EnvX and 0 < cy <= EnvY:
-            c.view.select(cx, cy)
+            with self._lock:
+                self._select(c.view, cx, cy)
             c.say("Cell info")
         return self.status(cid)
 
     def set_zoom(self, cid, open=None, mode=None, x0=None, y0=None, vis=None, rows=None,
-                 scale=None, cols=None):
+                 scale=None, cols=None, follow=None):
         """Open, close, pick the mode, look, size (cols, rows) or cell size (scale) of, or
-        move client `cid`'s zoom window."""
+        move client `cid`'s zoom window; `follow`: it moves with the selected cell."""
         c = self.client(cid)
-        caption = c.view.set_zoom(open, mode, x0, y0, vis, rows, scale, cols)
+        caption = c.view.set_zoom(open, mode, x0, y0, vis, rows, scale, cols, follow)
         if caption:
             c.say(caption)
         return self.status(cid)
@@ -494,16 +528,34 @@ class Engine:
 
     def clear_cell(self, cid):
         """Close the Current Cell panel: no cell selected. Delphi: MCoPShadowButton6Click."""
-        self.client(cid).view.select(None, None)
+        v = self.client(cid).view
+        v.select(None, None)
+        track.stop(v)
         return self.status(cid)
 
+    def _select(self, v, x, y):
+        """Select world cell (x, y) in View `v` and follow the cell there. Caller holds the
+        lock."""
+        v.select(x, y)
+        track.start(v, self.sim.world)
+        v.follow_zoom()
+
     def cell_details(self, cid):
-        """The Current Cell Info window (Delphi: CellInfoForm), None without a live cell."""
+        """The Current Cell Info window (Delphi: CellInfoForm) of the followed cell, or its
+        last state once it has died; None without a cell."""
         if not self.ready:
             return None
         v = self.client(cid).view
         with self._lock:
-            return cell_info_form(self.sim.world, v.cell_x, v.cell_y) if v.cell_on else None
+            if not v.cell_on:
+                return None
+            if v.cell_dead is not None:
+                form = v.cell_dead[1] and dict(v.cell_dead[1])
+            else:
+                form = cell_info_form(self.sim.world, v.cell_x, v.cell_y)
+            if form is not None:
+                form["track"] = _track_state(v)
+            return form
 
     def dna_stats(self, food="all", stage="all"):
         """DNA statistics of the living cells (dnastats.compute), None before the world is
@@ -552,6 +604,11 @@ class Engine:
             cell = state.get("cell")
             if cell and 0 < int(cell["x"]) <= EnvX and 0 < int(cell["y"]) <= EnvY:
                 v.select(int(cell["x"]), int(cell["y"]))
+                if self.ready:
+                    with self._lock:
+                        track.start(v, self.sim.world)
+            if z and z.get("follow"):
+                v.set_zoom(follow=True)
         except (ValueError, TypeError, KeyError):
             pass
         return True
@@ -561,7 +618,7 @@ class Engine:
     def _visualize(self):
         """Hand the world to the render thread. Delphi calls Visualize after every
         iteration (and when paused, after clicks). Caller holds the lock."""
-        self.frames.submit(self.sim.world, self.sim.stats.cur[F_EVO_MAX])
+        self.frames.submit(self.sim.world)
         self._frames_stale = False
 
     def _refresh_frames(self):
@@ -641,7 +698,7 @@ class Engine:
             if not self.running:
                 with self._lock:
                     if sim.CurBio == 0 and not self._w_reset:  # WorkFlow: empty world -> new one
-                        sim.reset_board()
+                        self._reset_board()
                         self._world_changed()
                 self.running = True
                 self.message = "Run"
@@ -664,6 +721,9 @@ class Engine:
             self.message = "DOOMSDAY"
             with self._lock:
                 sim.doomsday()
+                # then the world cools down as before Restart the world after, with no
+                # restart at the end (user decision, 2026-10-27)
+                self._doom_end = int(sim.world.Its) + DOOMSDAY_BEFORE_RESTART
                 self._world_changed()
         elif name == "settings":
             changes, restart = arg
@@ -686,9 +746,27 @@ class Engine:
             self._w_reset = True   # applied after the current iteration, as in WorkFlow
         else:
             with self._lock:
-                self.sim.reset_board()
+                self._reset_board()
                 self._season = None
                 self._world_changed()  # show the new world (Delphi waits for Start)
+
+    def _reset_board(self):
+        """A new world: the selections are points again. Caller holds the lock."""
+        self.sim.reset_board()
+        self._doom_end = 0
+        for c in list(self._clients.values()):
+            track.stop(c.view)
+
+    def _follow_cells(self):
+        """The selected cells move with their cells (track.py). Caller holds the lock."""
+        w = self.sim.world
+        for c in list(self._clients.values()):
+            track.follow(c.view, w, self._last_state)
+
+    def _last_state(self, x, y):
+        """(panel, window) of the cell at (x, y): what stays shown once it has died."""
+        w = self.sim.world
+        return show_bio_info(w, x, y), cell_info_form(w, x, y)
 
     def _iteration(self, at=None):
         """One iteration; `at`: when it was due (server_ms), for its SYNC packets."""
@@ -701,17 +779,32 @@ class Engine:
             perf.add("lock", t1 - t)       # waited for the hub, the zoom or a cell request
             sim.iterate(1)
             t2 = time.perf_counter()
+            self._follow_cells()
             self._collect_events()
             perf.add("zoom", time.perf_counter() - t2)
             self.message = hint_message(int(sim.world.Its), self.message)
             self._track_season()
             if self._w_reset:
-                sim.reset_board()
+                self._reset_board()
                 self._w_reset = False
                 self._season = None
             elif sim.CurBio == 0 and self.autorestart:
-                sim.reset_board()
+                self._reset_board()
                 self._season = None
+            elif 0 < sim.world.envp[0]["RestartAfter"] <= sim.world.Its:
+                # Settings > Restart the world after: a new world with random parameters
+                # (user decision, 2026-10-27)
+                its = int(sim.world.Its)
+                sim.random_par_do = True
+                self._reset_board()
+                self._season = None
+                self.message = f"World restarted after {its:,} iterations".replace(",", " ")
+            elif sim.world.Its == sim.world.envp[0]["RestartAfter"] - DOOMSDAY_BEFORE_RESTART:
+                sim.doomsday()
+                self.message = "DOOMSDAY"
+            elif self._cooling_down():
+                CoolDown(sim.world.envp)
+                self.message = "The world is cooling down"
             t3 = time.perf_counter()
             self._world_changed()
             t4 = time.perf_counter()
@@ -720,6 +813,17 @@ class Engine:
             perf.add("zoom", time.perf_counter() - t4)
         self._speed_its += 1
         self._its_done += 1
+
+    def _cooling_down(self):
+        """Whether this iteration lowers light and temperature: at 1000, 900, ... 100
+        iterations before Restart the world after, or before the end the Doomsday button
+        set (2000 iterations after it)."""
+        w = self.sim.world
+        for end in (int(w.envp[0]["RestartAfter"]), self._doom_end):
+            left = end - int(w.Its)
+            if 0 < left <= COOL_DOWN_BEFORE_RESTART and left % COOL_DOWN_EVERY == 0:
+                return True
+        return False
 
     def _collect_events(self):
         """v2 zoom windows: note what happened in them in this iteration."""
@@ -740,7 +844,7 @@ class Engine:
                 continue
             key = ("zoom", self._world_serial, v.zoom_serial, "cells")
             meta, data = cells_packet(v, v.zoom_slice(w), v.take_events(), v.zoom_sun(w),
-                                      int(w.Its), at)
+                                      int(w.Its), at, _selection(v))
             c.sync_packets.append((key, meta, data))
 
     def _rest(self):

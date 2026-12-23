@@ -1,8 +1,8 @@
-"""Current cell: the side panel and the detailed window.
+"""Current cell: the texts of the genes and the side panel; the detailed window is
+cellform.py.
 
 Delphi: Unit1.pas — ShowBioInfo (panel GroupBox5), GetDNAName, GetTxt, GetSensorInfo,
-GetDecision1Info, GetDecision2Info, CellInfoForm (window Form2, CellInfoForm.dfm) and
-DoMouseAction (which cell a click selects).
+GetDecision1Info, GetDecision2Info and DoMouseAction (which cell a click selects).
 
 The gene descriptions start from the author's help texts, corrected to say what the
 simulation code (life.Iteration, ported from LifeThreads.pas) actually does: numbers,
@@ -13,18 +13,17 @@ import base64
 
 from .constants import (OMNI_EXTRA, OMNI_EXTRA_PCT, OMNI_FIRST, OMNI_LAST, OMNI_MAIN, OMNI_MAIN_PCT,
                         EnvX, EnvY)
-from .helpers import (BIO_MassUpkeep, DNA_CountAdultModules, DNA_HaveAdultModule,
-                      DNA_HaveAlltimeModule, DNA_HaveAlltimeModuleLong, DNA_IsTheSameAllTime,
-                      FLAGS_GetAttack, FLAGS_GetIsNew, FLAGS_GetMature, FLAGS_GetMemory,
-                      MSG_GetMessageIn, MSG_GetMessageOut)
+from .helpers import (DEC_Effective, DNA_HaveAlltimeModuleLong, DNA_IsTheSameAllTime,
+                      FLAGS_GetMemory)
 from .life import EAT_SHARE, EAT_SHARE_9, OWN_MASS_ENERGY, OWN_MASS_ENERGY_65
-from .pascal import pas_div, pas_round
+from .pascal import pas_round
 from .render import SCALE, ZOOM, cell_packet
 
 # Delphi: TForm1.GetSensorInfo, corrected to what life._sensor tests: typos ("recieved",
 # "Movment"); 42 is "<", not ">"; 154 is BIOD < O (Delphi: "BIOD < CO", like 153); 169
 # (free preferred cell) matches the text again since Delphi bug #29 is fixed in the code;
-# 86 (set after giving birth) had no text.
+# 86 (set after giving birth) had no text. The 4 neighbours are 188..200 since 2026-10-26
+# (191..203 before; 188..190 were unused).
 SENSOR_INFO = {
     1: "No Food",
     2: "Has Fed",
@@ -214,19 +213,19 @@ SENSOR_INFO = {
     185: "If current preferred cell has BIOD<10",
     186: "If current preferred cell has BIOD<20",
     187: "If current preferred cell has BIOD<30",
-    191: "Biology around > 2",
-    192: "Biology around < 2",
-    193: "No Biology around",
-    194: "Friendly Biology around > 2",
-    195: "Friendly Biology around < 2",
-    196: "No Friendly Biology around",
-    197: "Collective Biology around < 2",
-    198: "Collective Biology around > 2",
-    199: "No Collective Biology around",
-    200: "No Predators around",
-    201: "One Predator around",
-    202: "Predators around < 2",
-    203: "Predators around > 2",
+    188: "Biology around > 2",
+    189: "Biology around < 2",
+    190: "No Biology around",
+    191: "Friendly Biology around > 2",
+    192: "Friendly Biology around < 2",
+    193: "No Friendly Biology around",
+    194: "Collective Biology around < 2",
+    195: "Collective Biology around > 2",
+    196: "No Collective Biology around",
+    197: "No Predators around",
+    198: "One Predator around",
+    199: "Predators around < 2",
+    200: "Predators around > 2",
 }
 
 
@@ -429,12 +428,14 @@ def _alltime_module_text(v, P):
     if v == 45:
         return "Shock resistance -50% Shock, -8 Energy"
     if 46 <= v <= 50:
-        price = int(P["BIOMoveEn"]) - (v - 45)  # Delphi: (v - 45) * 2 (2026-09-30)
+        # 10..50 % of the price (user decision, 2026-10-27; was 1..5 Energy, Delphi 2..10)
+        price = f"{int(P['BIOMoveEn'])} Energy"
         per_mass = int(P["BIOMoveEnForMass"])   # 2026-10-16
         if per_mass:
             price = f"{price} + {per_mass} per 1 Mass"
         upkeep = "no upkeep" if v == 46 else f"-{v - 46} Energy per iteration"
-        return f"Movement Energy discount. Movement price {price} Energy per movement, {upkeep}"
+        return (f"Movement Energy discount -{(v - 45) * 10}% of the movement price ({price}), "
+                f"{upkeep}")
     if v == 51:
         return "Mutation resistance - Lowered (-5)"
     if v == 52:
@@ -638,10 +639,12 @@ def GetTxt(B, P, n, title=False):
         out = f"Goes: {goes}; picks: {picks}"
     elif n in (8, 9):
         out = _alltime_module_text(v, P)
-    elif n == 10:
-        out = GetDecision1Info(v)
-    elif n == 11:
-        out = GetDecision2Info(v)
+    elif n in (10, 11):
+        out = GetDecision1Info(v) if n == 10 else GetDecision2Info(v)
+        # all the sensors it uses are disabled: never true (user decision, 2026-10-26)
+        if v and DEC_Effective(v, dna[21], dna[22], dna[23], dna[24]) == 0:
+            out += " - never: its sensors are disabled"
+
     elif n == 12:
         shed_from = int(P["BIOMatureAge"]) * 2  # 2026-10-05
         eat = OWN_MASS_ENERGY
@@ -683,6 +686,8 @@ def GetTxt(B, P, n, title=False):
     elif n == 19:
         out = _condition_text(v & 0x0F, dna, 11)
         out += f" (Strength {v >> 4}) (-1 Energy)"
+        if (v & 0x0F) and P["NoMessages"]:
+            out += " (messages are disabled in this world: not delivered)"
     elif n == 16:
         keep = v >> 4
         if keep <= 9:
@@ -774,222 +779,6 @@ def show_bio_info(world, x, y):
                 for n in range(1, 25)],
     }
     return info
-
-
-# --- window (CellInfoForm) --------------------------------------------------------------
-
-def cell_info_form(world, x, y):
-    """The detailed "Current Cell Info" window. Delphi: TForm1.CellInfoForm, laid out as in
-    CellInfoForm.dfm (tabs, groups, labelled fields and check boxes). None if no cell."""
-    if not (0 < x <= EnvX and 0 < y <= EnvY) or world.BioMass[x, y]["free"]:
-        return None
-    P = world.envp[0]
-    B = world.BioMass[x, y].copy()
-    dna = [int(v) for v in B["DNA"]]
-    mass = int(B["Mass"])
-    me = int(P["BIOModEnergy"])
-
-    def txt(n):
-        return GetTxt(B, P, n)
-
-    # current mass energy consumption
-    e_mass = -int(BIO_MassUpkeep(B, FLAGS_GetMature(B)))
-
-    enrgy = 0
-    d_age = int(P["ConstDNAAge"][dna[3]])
-    t = DNA_HaveAlltimeModuleLong(B, 1, 20)
-    if t > 0:
-        d_age += t * 2
-        enrgy -= t
-    enrgy -= int(P["ConstDNATemp"][dna[5]])
-    min_temp = dna[5]
-    if DNA_HaveAdultModule(B, 10):
-        min_temp -= 10
-    if DNA_HaveAdultModule(B, 17):
-        min_temp -= 5
-    min_temp += {0: -6, 1: -2, 3: 1, 4: 2, 5: 4}.get(dna[3], 0)
-    if DNA_HaveAlltimeModule(B, 21):
-        enrgy -= 5
-    if DNA_HaveAlltimeModule(B, 22):
-        enrgy -= 10
-    if DNA_HaveAlltimeModule(B, 63):
-        enrgy -= 4
-    if DNA_HaveAlltimeModule(B, 64):
-        enrgy -= 2
-    if 1 <= dna[6] <= 5:
-        enrgy -= 3
-    elif dna[6] in (6, 7):
-        enrgy -= 6
-    elif dna[6] in (8, 9):
-        enrgy -= 12
-    elif dna[6] == 10:
-        enrgy -= 20
-    sens_e = 0
-    if not (DNA_HaveAlltimeModule(B, 63) or DNA_HaveAdultModule(B, 67)):
-        for j in range(1, 5):
-            s = dna[20 + j]
-            if 1 <= s <= 100:
-                sens_e -= 1
-            elif 101 <= s <= 190:
-                sens_e -= 2
-            elif 191 <= s <= 203:
-                sens_e -= 3
-    enrgy += sens_e
-
-    # birth energy
-    birth = int(P["BIOBirthEnergy"])
-    mod_num = DNA_CountAdultModules(B)
-    t = DNA_HaveAlltimeModuleLong(B, 23, 32)
-    adult_plus = DNA_HaveAlltimeModuleLong(B, 33, 38)
-    if t == 0:
-        e_born = birth if mod_num == 0 or adult_plus == 0 else birth - pas_div(adult_plus * birth, 10)
-    else:
-        # Delphi bug #26 (fixed): the window added t instead of t*10 here, unlike
-        # Iteration, so it showed a wrong birth energy for cells with modules.
-        e_born = (birth + t * 10 if mod_num == 0 or adult_plus == 0
-                  else birth + t * 10 - pas_div(adult_plus * birth, 10))
-    adult_minus = DNA_HaveAlltimeModuleLong(B, 39, 41)
-    enrgy -= adult_minus * 8
-    # the costs of 45, 46..50 and child modules 1, 2 as in Iteration since 0.2.0 (not Delphi)
-    t = DNA_HaveAlltimeModuleLong(B, 42, 45)
-    if 0 < t < 4:
-        enrgy -= 2 * t
-    elif t == 4:
-        enrgy -= 8
-    enrgy -= max(DNA_HaveAlltimeModuleLong(B, 46, 50) - 1, 0)
-    e_adult = enrgy
-    enrgy -= {1: mass, 2: mass, 3: 2, 4: 2, 5: 3, 6: 8, 7: 4, 8: 6, 11: 2, 12: 3, 13: 10}.get(dna[13], 0)
-    e_child = enrgy
-
-    if DNA_HaveAdultModule(B, 6):
-        d_age += me + 3
-    if DNA_HaveAdultModule(B, 7):
-        d_age += 3
-    if DNA_HaveAdultModule(B, 43) and dna[3] == 0:
-        d_age += 100
-    if DNA_HaveAdultModule(B, 43) and dna[3] == 1:
-        d_age += 20
-    if DNA_HaveAdultModule(B, 12):
-        e_born = pas_div(3 * e_born, 4)
-
-    two_thirds = pas_div(2 * e_born, 3)
-    base = pas_div(two_thirds, 2)
-    r = dna[4]
-    if r in (0, 1, 2, 3, 11, 13):
-        childs = 1
-    elif r in (4, 5, 6, 7, 8, 9, 12, 14):
-        childs = 2
-    else:
-        # Delphi bug #24 (fixed): viruses (reproduction 10) left Childs, child1 and child2
-        # undefined; they don't give birth, so no cost and no children are shown.
-        childs = 0
-    e_cons = None
-    child1 = child2 = None
-    if childs:
-        e_cons = pas_div(e_born, 3) + base if childs == 1 else e_born
-        if r in (0, 1, 4, 9, 11, 12, 13, 14):
-            child1 = child2 = base
-        elif r in (2, 8):
-            child1 = child2 = base - 20
-        elif r == 3:
-            child1 = base
-            if base > 20:
-                child1 = base + 15
-                e_cons += 20
-        elif r == 5:
-            child1, child2 = pas_div(3 * two_thirds, 5), pas_div(2 * two_thirds, 5)
-        elif r == 6:
-            child1, child2 = pas_div(7 * two_thirds, 10), pas_div(3 * two_thirds, 10)
-        elif r == 7:
-            child1, child2 = pas_div(4 * two_thirds, 5), pas_div(1 * two_thirds, 5)
-        if DNA_HaveAdultModule(B, 47):
-            child1 += me * 5 + 10
-            if child2 is not None:
-                child2 += me * 5 + 10
-        if childs == 1:
-            child2 = None
-
-    def field(label, value, dim=False):
-        return {"label": label, "value": "" if value is None else str(value), "dim": dim}
-
-    def flag(label, on):
-        return {"label": label, "on": bool(on)}
-
-    nm = int(B["NextMovie"])
-    move = txt(17)
-    move_price = int(P["BIOMoveEn"]) + max(int(B["Mass"]), 0) * int(P["BIOMoveEnForMass"])
-    comm_on = (dna[19] & 0x0F) > 0
-    return {
-        "x": x, "y": y, "title": "Current Cell Info",
-        "tabs": [
-            {"title": "Global Stats", "groups": [
-                {"title": "Current Stats", "fields": [
-                    field("Age", int(B["LifeCount"])), field("Mass", mass),
-                    field("Energy", int(B["Energy"])), field("Evolution", int(B["EvoTree"])),
-                    field("Health", int(B["Life"])),
-                ], "flags": [
-                    flag("Movement performed", nm >= 0xF0),   # 2026-10-16: not when it failed
-                    flag("Target cell is not free", 0 < nm < 5),
-                    flag("Message sent", MSG_GetMessageOut(B) > 0),
-                    flag("Message received", MSG_GetMessageIn(B) > 0),
-                    flag("Has been attacked", FLAGS_GetAttack(B)),
-                    flag("Has been infected", FLAGS_GetIsNew(B) and B["LifeCount"] > 0 and dna[4] == 10),
-                    flag("Memory", FLAGS_GetMemory(B)),
-                ]},
-                {"title": "Global Cell Stats", "fields": [
-                    field("Metabolism", txt(3)), field("Max. Age", d_age),
-                    field("Min. Temp.", min_temp), field("Primary food type", txt(2)),
-                    field("Omnivore eats now", food_now(B)),
-                    field("Unconditional Energy consumption - child", e_child),
-                    field("Unconditional Energy consumption - adult", e_adult),
-                    field("Current Mass Energy consumption", e_mass),
-                ]},
-                {"title": "Favorite direction", "fields": [
-                    field("Where it goes", direction_halves(dna[7])[0]),
-                    field("Whom it picks", direction_halves(dna[7])[1]),
-                ]},
-            ]},
-            {"title": "Additional modules", "groups": [
-                {"title": "Additional modules", "fields": [
-                    field("Chemical protection", txt(6)), field("Min. temperature", txt(5)),
-                    field("Alltime 1", txt(8)),
-                    # Delphi bug #26 (fixed): Delphi dimmed this by CurBio, the cell last
-                    # shown in the panel, not the cell of this window.
-                    field("Alltime 2", txt(9), dim=bool(DNA_IsTheSameAllTime(B, 9))),
-                    field("Child", txt(13)), field("Adult 1", txt(14)), field("Adult 2", txt(15)),
-                    field("Emergency", txt(12)),
-                ]},
-            ]},
-            {"title": "Other", "groups": [
-                {"title": "Reproduction", "fields": [
-                    field("Type", txt(4)), field("Energy accumulation", e_born),
-                    field("Energy cost", e_cons),
-                    field("Childs Energy", child1 if child2 is None else f"{child1} / {child2}"),
-                ]},
-                {"title": "Movement", "fields": [
-                    field("Condition", move),
-                    field("Direction choice", txt(18) if move != "No" else None),
-                    # before the discounts (2026-10-16)
-                    field("Move price", move_price if move != "No" else None),
-                ]},
-                {"title": "Communications", "fields": [
-                    # Delphi bug #26 (fixed): the channel was shown even without
-                    # communication (the text it tested never equals "No").
-                    field("Channel", dna[20] if comm_on else None),
-                    field("Condition and strength", txt(19)),
-                ]},
-                {"title": "Memory", "fields": [field("Memory", txt(16))]},
-            ]},
-            {"title": "Sensors", "groups": [
-                {"title": "Sensors", "fields": [
-                    field("Sensor1", txt(21)), field("Sensor2", txt(22)),
-                    field("Sensor3", txt(23)), field("Sensor4", txt(24)),
-                    field("Decision1", txt(10)), field("Decision2", txt(11)),
-                    field("Sensor Energy consumption", sens_e),
-                ]},
-            ]},
-        ],
-    }
 
 
 # --- selection (DoMouseAction) ------------------------------------------------------------

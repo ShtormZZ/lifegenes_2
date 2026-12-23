@@ -32,7 +32,8 @@ from PIL import Image
 from .constants import (BIOCOLOR_B, BIOCOLOR_BS1, BIOCOLOR_BS2, BIOCOLOR_G, BIOCOLOR_GS1,
                         BIOCOLOR_GS2, BIOCOLOR_R, BIOCOLOR_RS1, BIOCOLOR_RS2, BIRTHCOLOR_B,
                         BIRTHCOLOR_G, BIRTHCOLOR_R, CENTR, FOOD_VIRUS, MODCOLOR_B, MODCOLOR_G,
-                        MODCOLOR_R, OMNI_LAST, EnvX, EnvY)
+                        MODCOLOR_R, OMNI_LAST, EnvX, EnvY, SENS_INNER_LAST, SENS_LAST,
+                        SENS_LOOK_LAST)
 from .helpers import (BIO_LifeIsLow, DecodedColor, FLAGS_GetAttack, FLAGS_GetIsNew,
                       FLAGS_GetMature, FLAGS_GetMemory, GetActionPixIn1, GetActionPixIn2,
                       GetActionPixIn3, GetActionPixIn4, GetActionPixOut)
@@ -225,8 +226,8 @@ def _sensors(cell, cx, cy, cellv, B, s1, s2, s3, s4, d):
 
 @njit(**_JIT)
 def _sens_col(v, shded):
-    if v > 100:
-        if v < 191:
+    if v > SENS_INNER_LAST:
+        if v <= SENS_LOOK_LAST:
             return _c(150, 150, 150)
         return _c(250, 250, 50)
     return shded
@@ -639,6 +640,9 @@ MASS_PERCENTILE = 99            # the mass of full brightness in the food type+m
 ENV_BIN = 0.25                  # WorldNorm's chemical histogram: bins of this many units,
 ENV_BINS = 4096                 # up to ENV_BIN * ENV_BINS = 1024; more goes to the last bin
 ENV_PERCENTILE = 90             # the amount of full brightness in the Environment view
+EVO_BINS = 4096                 # WorldNorm's EvoTree histogram; higher goes to the last bin
+EVO_PERCENTILE_LO = 1           # the Evolution tree view's scale: from this percentile of
+EVO_PERCENTILE_HI = 99          # the living cells' EvoTree to this one
 
 
 @njit(**_JIT)
@@ -663,17 +667,21 @@ def WorldNorm(snap):
       do not exceed, one scale for the three channels, so the colours keep their balance
       and the view does not change colour as one chemical peaks;
     - the mass that MASS_PERCENTILE % of the living cells do not exceed (the largest mass
-      is a few giants: relative to it nearly the whole picture was dark).
-    Both are at least 1: traces of chemicals are not stretched to full brightness.
+      is a few giants: relative to it nearly the whole picture was dark);
+    - the EvoTree of the living cells at EVO_PERCENTILE_LO % and EVO_PERCENTILE_HI %, the
+      ends of the Evolution tree view's scale (0, 0 without cells; 2026-10-26).
+    The first two are at least 1: traces of chemicals are not stretched to full brightness.
     Not in Delphi, which used fixed scales (user decision, 2026-09-26).
     Each strip of columns has histograms of its own, added up at the end (2026-10-05:
     counted in one thread it took a third of the drawing)."""
     env_s = np.zeros((NORM_STRIPS, ENV_BINS), np.int64)
     mass_s = np.zeros((NORM_STRIPS, MASS_BINS), np.int64)
+    evo_s = np.zeros((NORM_STRIPS, EVO_BINS), np.int64)
     cells_s = np.zeros(NORM_STRIPS, np.int64)
     for s in prange(NORM_STRIPS):
         env = env_s[s]
         mass = mass_s[s]
+        evo = evo_s[s]
         for i in range(1 + s * EnvX // NORM_STRIPS, 1 + (s + 1) * EnvX // NORM_STRIPS):
             for j in range(1, EnvY + 1):
                 B = snap[i, j]
@@ -682,14 +690,21 @@ def WorldNorm(snap):
                     env[min(k, ENV_BINS - 1)] += 1
                 if not B.free:
                     mass[min(max(np.int64(B.Mass), 0), MASS_BINS - 1)] += 1
+                    evo[min(np.int64(B.EvoTree), EVO_BINS - 1)] += 1
                     cells_s[s] += 1
     env = env_s.sum(axis=0)
     mass = mass_s.sum(axis=0)
+    evo = evo_s.sum(axis=0)
     cells = cells_s.sum()
     # the lower edge of the bin: the amount at the percentile, rounded down (by < ENV_BIN)
     me = max(_percentile_bin(env, 3 * EnvX * EnvY, ENV_PERCENTILE) * ENV_BIN, 1.0)
     mm = max(_percentile_bin(mass, cells, MASS_PERCENTILE), 1)
-    return me, mm
+    elo = 0
+    ehi = 0
+    if cells > 0:
+        elo = _percentile_bin(evo, cells, EVO_PERCENTILE_LO)
+        ehi = _percentile_bin(evo, cells, EVO_PERCENTILE_HI)
+    return me, mm, elo, ehi
 
 
 @njit(inline="always", **_JIT)
@@ -769,9 +784,30 @@ def _genome_col(h):
     return val, lo, down
 
 
+# The Evolution tree view's colour scale, from the oldest branches to the newest: the
+# middle 80 % of Google's Turbo (blue, cyan, green, yellow, orange), whose dark ends are
+# lost on the background; 256 colours (user decision, 2026-10-26: one blue of brightness
+# 100..255 left nearly the whole world in a few dozen shades).
+_TURBO = np.array([[0.0, 48, 18, 59], [0.15, 67, 118, 240], [0.3, 27, 207, 212],
+                   [0.45, 97, 252, 108], [0.6, 210, 233, 53], [0.75, 254, 155, 45],
+                   [0.9, 218, 57, 7], [1.0, 122, 4, 3]])
+_EVO_T = np.linspace(0.1, 0.9, 256)
+EVO_LUT = np.stack([np.round(np.interp(_EVO_T, _TURBO[:, 0], _TURBO[:, c])) for c in (1, 2, 3)],
+                   axis=1).astype(np.int64)
+
+
+@njit(inline="always", **_JIT)
+def _evo_index(evo, lo, hi):
+    """The place of EvoTree `evo` on the 0..255 scale from `lo` to `hi` (WorldNorm); the
+    middle if all the cells are alike."""
+    if hi <= lo:
+        return 128
+    return min(max((np.int64(evo) - lo) * 255 // (hi - lo), 0), 255)
+
+
 # Inlined: a call that passes arrays costs a reference-count round trip per pixel.
 @njit(inline="always", **_JIT)
-def _small_px(pic, snap, i, j, subtype, EvolutionMax, norm, er, eg, eb, bgr, bgg, bgb):
+def _small_px(pic, snap, i, j, subtype, norm, er, eg, eb, bgr, bgg, bgb):
     """Pixel of world cell (i, j) in world view `subtype`. Delphi: Unit1.pas,
     TForm1.VisualizeSmall (the body of its loop). `norm` comes from WorldNorm; (er, eg, eb)
     is the cell's Environment view colour and (bgr, bgg, bgb) its background (_world_px).
@@ -827,24 +863,20 @@ def _small_px(pic, snap, i, j, subtype, EvolutionMax, norm, er, eg, eb, bgr, bgg
             G = np.int64(BIRTHCOLOR_G[B.Birth])
             Bl = np.int64(BIRTHCOLOR_B[B.Birth])
         elif subtype == 6:  # evolution tree height
-            # Delphi: 25 + height * 230 / max; from 100 over the background (2026-10-06)
-            if EvolutionMax > 0:
-                tt = min(pas_div(np.int64(B.EvoTree) * 155, EvolutionMax) + 100, 255)
-            else:
-                # Delphi bug #20 (fixed): division by zero before the first
-                # DoStat (EvolutionMax = 0); the tree is drawn as height 0.
-                tt = 100
-            R = tt // 4
-            G = tt // 3
-            Bl = tt
+            # Delphi: a blue of 25 + height * 230 / max. Here a colour scale over the
+            # middle of the living cells' heights (WorldNorm; user decision, 2026-10-26).
+            k = _evo_index(B.EvoTree, norm[2], norm[3])
+            R = EVO_LUT[k, 0]
+            G = EVO_LUT[k, 1]
+            Bl = EVO_LUT[k, 2]
         else:  # 7: sensor usage
             tt = 100                # Delphi: 50; brighter over the background (2026-10-06)
             for v in (B.Sens1, B.Sens2, B.Sens3, B.Sens4):
-                if 1 <= v <= 100:
+                if 1 <= v <= SENS_INNER_LAST:
                     tt += 30
-                elif 101 <= v <= 190:
+                elif SENS_INNER_LAST < v <= SENS_LOOK_LAST:
                     tt += 60
-                elif 191 <= v <= 203:
+                elif SENS_LOOK_LAST < v <= SENS_LAST:
                     tt += 120
             # Delphi bug #21 (fixed): R and G wrapped around in a byte for
             # tt > 511 (four vision sensors turned the cell blue).
@@ -874,7 +906,7 @@ def _world_px(snap, parts, i, j, norm):
 
 
 @njit(**_JIT)
-def VisualizeSmall(pic, snap, rows, subtype, EvolutionMax):
+def VisualizeSmall(pic, snap, rows, subtype):
     """World view `subtype`, one pixel per cell (`pic`: [EnvX, EnvY, 3]), from a
     snapshot and its rows (ExtractRows). Delphi: Unit1.pas, TForm1.VisualizeSmall.
 
@@ -887,11 +919,11 @@ def VisualizeSmall(pic, snap, rows, subtype, EvolutionMax):
     for i in range(1, EnvX + 1):
         for j in range(1, EnvY + 1):
             er, eg, eb, bgr, bgg, bgb = _world_px(snap, parts, i, j, norm)
-            _small_px(pic, snap, i, j, subtype, EvolutionMax, norm, er, eg, eb, bgr, bgg, bgb)
+            _small_px(pic, snap, i, j, subtype, norm, er, eg, eb, bgr, bgg, bgb)
 
 
 @njit(parallel=True, **_JIT)
-def VisualizeAll(pics, snap, rows, EvolutionMax):
+def VisualizeAll(pics, snap, rows):
     """All world view modes at once (pics[m] is mode m, [EnvX, EnvY, 3]), in parallel over
     columns: what VisualizeSmall draws for each mode. The pictures are x-major like the
     snapshot, so both are read and written in order: with [y, x] pictures every pixel
@@ -902,8 +934,7 @@ def VisualizeAll(pics, snap, rows, EvolutionMax):
         for j in range(1, EnvY + 1):
             er, eg, eb, bgr, bgg, bgb = _world_px(snap, parts, i, j, norm)
             for m in range(N_WORLD_MODES):
-                _small_px(pics[m], snap, i, j, m, EvolutionMax, norm, er, eg, eb,
-                          bgr, bgg, bgb)
+                _small_px(pics[m], snap, i, j, m, norm, er, eg, eb, bgr, bgg, bgb)
 
 
 @njit(**_JIT)
@@ -1219,6 +1250,12 @@ class View:
         self.cell_on = False             # CellInfo.isON, X, Y
         self.cell_x = 0
         self.cell_y = 0
+        # the selected cell is followed (track.py, user decision, 2026-10-27)
+        self.cell_track = False          # the selection is a living cell, followed
+        self.cell_rec = None             # its record after the last iteration
+        self.cell_note = None            # {"kind", "its", "text"}: what has become of it
+        self.cell_dead = None            # its last state when it died: (panel, window)
+        self.zoom_follow = False         # the zoom window moves with the selected cell
         self.rng = np.array([seed & 0xFFFFFFFF], np.int64)
         self.pic = np.zeros((ZoomPicH, ZoomPicW, 3), np.uint8)   # zoom frames blend over it
         self._frames = np.zeros((MAX_FRAMES, ZoomPicH, ZoomPicW, 3), np.uint8)
@@ -1261,7 +1298,7 @@ class View:
                 "zoom": {"open": self.zoom_on, "mode": self.zoom_mode, "name": self.zoom_name,
                          "vis": self.zoom_vis, "x0": self.V_XWin, "y0": self.V_YWin,
                          "w": self.cols, "h": self.rows, "scale": self.zoom_scale,
-                         "frames": self.frame_count}}
+                         "frames": self.frame_count, "follow": self.zoom_follow}}
 
     def _changed(self, zoom=True):
         self.serial += 1
@@ -1291,12 +1328,13 @@ class View:
         return self.world_name
 
     def set_zoom(self, open=None, mode=None, x0=None, y0=None, vis=None, rows=None, scale=None,
-                 cols=None):
+                 cols=None, follow=None):
         """Open or close the zoom window, pick its mode (v1) or its look (`vis`), set its
         size in columns and rows and how large it draws the cells (v2: `scale`; without
         `cols` and `rows` they follow, so the window keeps its size on the page), move it
         (clamped to the world, as at the top of VisualizeZoom). The rows are cut to keep
-        the window within ZOOM_MAX_CELLS. Returns the caption."""
+        the window within ZOOM_MAX_CELLS. `follow`: the window moves with the selected cell
+        (follow_zoom); moving the window by hand ends that. Returns the caption."""
         if mode is not None:
             if not 0 <= mode < len(ZOOM_MODES):
                 raise ValueError(f"no zoom mode {mode}")
@@ -1321,12 +1359,36 @@ class View:
             self.zoom_rows = min(max(rows, ZOOM_ROWS[0]), ZOOM_ROWS[1])
         if open is not None:
             self.zoom_on = bool(open)
+        if follow is not None:
+            self.zoom_follow = bool(follow)
+        elif x0 is not None or y0 is not None:
+            self.zoom_follow = False
         if x0 is not None or cols is not None or vis is not None:
             self.V_XWin = min(max(int(self.V_XWin if x0 is None else x0), 0), EnvX - self.cols)
         if y0 is not None or rows is not None or vis is not None:
             self.V_YWin = min(max(int(self.V_YWin if y0 is None else y0), 0), EnvY - self.rows)
+        if follow:
+            self.follow_zoom()
         self._changed()
         return self.zoom_name if mode is not None else ""
+
+    def follow_zoom(self):
+        """Follow: a followed cell near the edge of the open zoom window (within a fifth of
+        it) is brought to the middle, along that axis. Not at every step: after the window
+        moves, the page shows no slides (cells2.js)."""
+        if not (self.zoom_follow and self.zoom_on and self.cell_on and self.cell_track):
+            return
+        x0, y0 = self.V_XWin, self.V_YWin
+        lx = self.cell_x - x0 - 1                 # the window shows cells x0 + 1 ..
+        ly = self.cell_y - y0 - 1
+        mx = max(1, self.cols // 5)
+        my = max(1, self.rows // 5)
+        if not mx <= lx < self.cols - mx:
+            x0 = self.cell_x - 1 - self.cols // 2
+        if not my <= ly < self.rows - my:
+            y0 = self.cell_y - 1 - self.rows // 2
+        self.V_XWin = min(max(x0, 0), EnvX - self.cols)
+        self.V_YWin = min(max(y0, 0), EnvY - self.rows)
 
     def set_mode(self, view_type, subtype):
         """Pick a mode from a list: a world view mode, or a zoom mode (opens the zoom)."""
@@ -1440,7 +1502,7 @@ def warm_up_render(world):
     rows = np.zeros((EnvY + 1, 2), np.float32)
     ExtractRows(rows, world.envp)
     pics = np.zeros(FRAMES_SHAPE, np.uint8)
-    VisualizeAll(pics, snap, rows, 1)
+    VisualizeAll(pics, snap, rows)
     Downsample(pics[0], np.zeros((PicH, PicW, 3), np.uint8))
     v = View()
     for mode in range(len(ZOOM_MODES)):

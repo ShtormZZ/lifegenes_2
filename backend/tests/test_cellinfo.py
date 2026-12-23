@@ -29,22 +29,15 @@ def txt(world, B, n):
     return ci.GetTxt(B, P(world), n)
 
 
-def field(details, label):
-    for tab in details["tabs"]:
-        for group in tab["groups"]:
-            for f in group["fields"]:
-                if f["label"] == label:
-                    return f["value"]
-    raise KeyError(label)
-
-
 # --- texts ------------------------------------------------------------------------------
 
 def test_sensor_texts():
     assert ci.GetSensorInfo(1) == "No Food"
     assert ci.GetSensorInfo(72) == "Message received"      # typo fixed ("recieved")
     assert ci.GetSensorInfo(154) == "BIOD < O"              # Delphi: "BIOD < CO", like 153
-    assert ci.GetSensorInfo(0) == ci.GetSensorInfo(188) == "[Sensor disabled]"
+    assert ci.GetSensorInfo(0) == ci.GetSensorInfo(201) == "[Sensor disabled]"
+    # the 4 neighbours moved to 188..200, the unused 188..190 went (2026-10-26)
+    assert ci.GetSensorInfo(188) == "Biology around > 2" and ci.GetSensorInfo(200) == "Predators around > 2"
 
 
 def test_decision_texts():
@@ -136,6 +129,10 @@ def test_memory_and_communication_texts(w):
     B = put(w, 5, 5, dna={16: (3 << 4) | 7, 19: (5 << 4) | 12})
     assert txt(w, B, 16) == "Remember If no food (Forget chance 1 of 4) (-1 Energy)"
     assert txt(w, B, 19) == "Always (Strength 5) (-1 Energy)"
+    w.envp[0]["NoMessages"] = True
+    assert txt(w, B, 19) == ("Always (Strength 5) (-1 Energy) "
+                             "(messages are disabled in this world: not delivered)")
+    w.envp[0]["NoMessages"] = False
     B = put(w, 5, 5, dna={16: (10 << 4) | 11, 21: 2, 22: 67})
     assert txt(w, B, 16) == "Remember If Has been Attacked (Forget if Has Fed) (-1 Energy)"
 
@@ -187,25 +184,6 @@ def test_temperature_colour_is_clamped():
     assert ci._temp_color(10.0) == "#c8c8e6"                # 10 * 3 + 200 = 230
 
 
-# --- window -----------------------------------------------------------------------------
-
-def test_window_needs_a_live_cell(w):
-    assert ci.cell_info_form(w, 5, 5) is None
-
-
-def test_window_fields(w):
-    put(w, 5, 5, dna={3: 2, 5: 10, 13: 3, 21: 50, 22: 150, 23: 195}, Mass=6, Energy=50)
-    d = ci.cell_info_form(w, 5, 5)
-    assert [t["title"] for t in d["tabs"]] == ["Global Stats", "Additional modules", "Other", "Sensors"]
-    assert field(d, "Mass") == "6"
-    assert field(d, "Current Mass Energy consumption") == "-6"
-    adult = -int(P(w)["ConstDNATemp"][10]) - 1 - 2 - 3      # temperature, sensors 1+2+3
-    assert field(d, "Unconditional Energy consumption - adult") == str(adult)
-    assert field(d, "Unconditional Energy consumption - child") == str(adult - 2)  # child module 3
-    assert field(d, "Sensor Energy consumption") == "-6"
-    assert field(d, "Channel") == ""                        # no communication
-
-
 def test_omnivore_texts(w):
     # the main food for less Energy, the extra one with Memory (user decision, 2026-10-17)
     from lifegenes import helpers as h
@@ -217,68 +195,38 @@ def test_omnivore_texts(w):
                             f"( +{eb} Energy, -{100 - OMNI_EXTRA_PCT[1]}%)")
     assert txt(w, put(w, 6, 6, dna={2: 12}), 2).endswith(
         f"2CO -> 1O + 1 Mass ( +{int(P(w)['BIOECO'])} Energy per 1 Light, -{100 - OMNI_EXTRA_PCT[5]}%)")
-    assert field(ci.cell_info_form(w, 5, 5), "Omnivore eats now") == "Main: O -> CO"
+    assert ci.food_now(B) == "Main: O -> CO"
     h.FLAGS_SetMemory(B, True)
-    assert field(ci.cell_info_form(w, 5, 5), "Omnivore eats now") == "Extra: BIOD -> CO"
-    put(w, 5, 5, dna={2: 1})
-    assert field(ci.cell_info_form(w, 5, 5), "Omnivore eats now") == ""
+    assert ci.food_now(B) == "Extra: BIOD -> CO"
+    assert ci.food_now(put(w, 5, 5, dna={2: 1})) == ""
 
 
-def test_move_price_by_mass(w):
+def test_move_discount_text_by_mass(w):
     # BIOMoveEn + BIOMoveEnForMass per 1 Mass, before the discounts (2026-10-16)
     P(w)["BIOMoveEn"] = 30
     P(w)["BIOMoveEnForMass"] = 2
     B = put(w, 5, 5, dna={8: 47, 17: 0x11}, Mass=10)
-    assert field(ci.cell_info_form(w, 5, 5), "Move price") == "50"
-    assert txt(w, B, 8).startswith("Movement Energy discount. Movement price 28 + 2 per 1 Mass")
-    put(w, 5, 5, Mass=10)                                    # does not move: no price
-    assert field(ci.cell_info_form(w, 5, 5), "Move price") == ""
+    # 10..50 % of the price (user decision, 2026-10-27)
+    assert txt(w, B, 8) == ("Movement Energy discount -20% of the movement price (30 Energy + 2 "
+                            "per 1 Mass), -1 Energy per iteration")
 
 
-def test_window_costs_match_the_simulation(w):
-    # not Delphi: 58 pays 8 and child module 14 makes the mass free up to Mass 3, then 3,
-    # until adulthood (2026-09-28, 2026-10-18);
-    # 45, 46..50 and child modules 1, 2 cost what Iteration takes since 0.2.0
-    def mass_cost(**kw):
-        put(w, 5, 5, dna={8: 58, 13: 14}, **kw)
-        return field(ci.cell_info_form(w, 5, 5), "Current Mass Energy consumption")
-    assert mass_cost(Mass=3) == "0"
-    assert mass_cost(Mass=6) == "-3"
-    assert mass_cost(Mass=6, mature=True) == "-12"           # 58 up to Mass 10
-    put(w, 5, 5, dna={8: 45, 9: 47, 13: 1}, Mass=6)
-    d = ci.cell_info_form(w, 5, 5)
-    adult = -int(P(w)["ConstDNATemp"][25]) - 8 - 1
-    assert field(d, "Unconditional Energy consumption - adult") == str(adult)
-    assert field(d, "Unconditional Energy consumption - child") == str(adult - 6)
-    assert field(d, "Current Mass Energy consumption") == "-6"
-
-
-def test_extra_lifetime_text_and_cost(w):
+def test_extra_lifetime_text(w):
     # 2 lifetime per 1 Energy (user decision, 2026-09-30; Delphi: 1 per 2 Energy)
     B = put(w, 5, 5, dna={8: 12, 13: 3})
     assert txt(w, B, 8) == "Extra Lifetime +24 Lifetime, -12 Energy"
-    d = ci.cell_info_form(w, 5, 5)
-    assert field(d, "Max. Age") == str(int(P(w)["ConstDNAAge"][B["DNA"][3]]) + 24)
-    temp = -int(P(w)["ConstDNATemp"][25])
-    assert field(d, "Unconditional Energy consumption - adult") == str(temp - 12)
 
 
-def test_cuckoo_text_and_cost(w):
+def test_cuckoo_text(w):
     # all-time 64 (user decision, 2026-09-29)
     B = put(w, 5, 5, dna={8: 64, 13: 3})
     assert txt(w, B, 8).startswith("Cuckoo - every cell takes it for a friendly cell")
-    d = ci.cell_info_form(w, 5, 5)
-    temp = -int(P(w)["ConstDNATemp"][25])
-    assert field(d, "Unconditional Energy consumption - adult") == str(temp - 2)
 
 
-def test_free_sensors_alltime_63_text_and_cost(w):
+def test_free_sensors_alltime_63_text(w):
     # -4 Energy (user decision, 2026-10-06; was 8)
     B = put(w, 5, 5, dna={8: 63, 13: 3})
     assert txt(w, B, 8) == "Free sensors (-4 Energy)"
-    d = ci.cell_info_form(w, 5, 5)
-    temp = -int(P(w)["ConstDNATemp"][25])
-    assert field(d, "Unconditional Energy consumption - adult") == str(temp - 4)
 
 
 def test_mass_module_texts(w):
@@ -291,25 +239,6 @@ def test_mass_module_texts(w):
     assert txt(w, B, 8) == ("Mass maintenance discount -60% Energy per 1 Mass, -2 Energy "
                             "(-3 Energy from Mass 8)")
     assert txt(w, B, 9) == "Mass maintenance discount -80% Energy per 1 Mass, -4 Energy"
-
-
-def test_window_virus_has_no_children(w):
-    # Delphi bug #24 (fixed): Childs/child1/child2 were undefined for reproduction 10
-    put(w, 5, 5, dna={4: 10})
-    d = ci.cell_info_form(w, 5, 5)
-    assert field(d, "Energy cost") == "" and field(d, "Childs Energy") == ""
-
-
-def test_window_birth_energy_matches_iteration(w):
-    # Delphi bug #26 (fixed): the window added t instead of t*10 (Iteration adds t*10)
-    put(w, 5, 5, dna={4: 4, 8: 24, 9: 34, 14: 5})           # t = 2, AdultPlus = 2, one module
-    birth = int(P(w)["BIOBirthEnergy"])
-    e_born = birth + 20 - (2 * birth) // 10
-    d = ci.cell_info_form(w, 5, 5)
-    assert field(d, "Energy accumulation") == str(e_born)
-    assert field(d, "Energy cost") == str(e_born)            # fission: two children
-    base = (2 * e_born // 3) // 2
-    assert field(d, "Childs Energy") == f"{base} / {base}"
 
 
 # --- selection --------------------------------------------------------------------------
@@ -336,3 +265,12 @@ def test_click_in_zoom_selects_by_11_pixel_cells():
     r.set_zoom(x0=100, y0=50)
     assert ci.zoom_cell_at(r, 0, 0) == (101, 51)
     assert ci.zoom_cell_at(r, 23, 10) == (103, 51)
+
+
+def test_decision_text_on_disabled_sensors(w):
+    # user decision, 2026-10-26
+    B = put(w, 5, 5, dna={10: 4 | 128, 11: 16, 23: 0})
+    assert txt(w, B, 10) == "NOT(SENSOR3) - never: its sensors are disabled"
+    assert txt(w, B, 11) == "MEMORY"
+    B = put(w, 5, 5, dna={10: 4 | 128, 23: 2})
+    assert txt(w, B, 10) == "NOT(SENSOR3)"

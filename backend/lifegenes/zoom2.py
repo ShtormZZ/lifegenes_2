@@ -12,7 +12,7 @@ Directions are Delphi's `pos`: 1 up (y - 1), 2 down, 3 left (x - 1), 4 right.
 import numpy as np
 from numba import njit
 
-from .constants import FOOD_VIRUS, OMNI_LAST, EnvX, EnvY
+from .constants import FOOD_VIRUS, OMNI_LAST, SENS_LAST, EnvX, EnvY
 from .helpers import (BIO_LifeIsLow, FLAGS_GetAttack, FLAGS_GetIsNew, FLAGS_GetMature,
                       FLAGS_GetMemory, MSG_GetMessageOut)
 from .pascal import pas_trunc
@@ -99,9 +99,9 @@ def _opposite(d):
 
 @njit(**_JIT)
 def SensorEnabled(code):
-    """A sensor code that tests something: 1..203 except the unused 188..190
-    (cellinfo.GetSensorInfo shows "[Sensor disabled]" for the rest)."""
-    return 1 <= code <= 203 and not 188 <= code <= 190
+    """A sensor code that tests something: 1..SENS_LAST (cellinfo.GetSensorInfo shows
+    "[Sensor disabled]" for the rest; the unused 188..190 went on 2026-10-26)."""
+    return 1 <= code <= SENS_LAST
 
 
 @njit(**_JIT)

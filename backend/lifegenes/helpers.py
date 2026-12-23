@@ -397,6 +397,30 @@ def BIO_LifeIsLow(B):
 # --- decisions: DEC_BYTE bits select which conditions take part ---------------------
 
 @njit(**_JIT)
+def DEC_Effective(dec_byte, s1, s2, s3, s4):
+    """The decision byte (DNA 10 or 11) as Iteration uses it, by the cell's sensor genes
+    s1..s4 (DNA 21..24): 0, never true, when it uses sensors (bits 1, 2, 4, 8; 64 is
+    sensors 1 and 2) and all of them are disabled, whatever else it uses (Memory, Message,
+    NOT): a decision on sensors the cell does not have is no decision (user decision,
+    2026-10-26). A byte without sensors (Memory, Message) is kept."""
+    used = dec_byte & 15
+    if dec_byte & 64:
+        used |= 3
+    if used == 0:
+        return dec_byte
+    on = 0
+    if s1 > 0:
+        on |= 1
+    if s2 > 0:
+        on |= 2
+    if s3 > 0:
+        on |= 4
+    if s4 > 0:
+        on |= 8
+    return dec_byte if used & on else 0
+
+
+@njit(**_JIT)
 def BIO_DecisionA(s1, s2, s3, s4, mem, msg, dec_byte):
     """AND-combination of the selected conditions; bit 128 inverts."""
     if dec_byte == 0:

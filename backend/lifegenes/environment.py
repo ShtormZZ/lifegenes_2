@@ -58,6 +58,8 @@ def set_default_params(envp):
     P["Gravity"] = 0
     P["DNAFoodTypeOn"][0:13] = 1
     P["isViruses"] = True
+    P["NoMessages"] = False
+    P["RestartAfter"] = 0
     P["AutoBalance"] = False
     P["AutoTarget"] = 80000
     P["isDiffusion"] = True
@@ -140,6 +142,7 @@ def RandomParams(envp):
 
     P.Flow = _rnd_int(4) == 0
     P.isViruses = not (_rnd_int(4) == 0)
+    P.NoMessages = False  # random worlds keep messages (user decision, 2026-10-26)
 
     P.Gravity = 30 if pas_random(5) == 0 else 0
 
@@ -184,17 +187,19 @@ def ReCalcDNAConsts(envp):
 
 
 @njit(**_JIT)
-def ReCalcEnv(envp):
-    """Light, temperature and radiation per row, with seasonal variation."""
+def ReCalcEnv(envp, advance=True):
+    """Light, temperature and radiation per row, with seasonal variation. `advance`: the
+    season moves on by one iteration (False: only recompute the rows)."""
     P = envp[0]
     tadd = 0.0
     sadd = 0.0
     radd = 0.0
     if P.isSeason:
-        P.SeasonCurr += 1
-        if P.SeasonCurr >= P.SeasonIts:
-            P.SeasonCurr = 0
-            P.SeasonType = not P.SeasonType
+        if advance:
+            P.SeasonCurr += 1
+            if P.SeasonCurr >= P.SeasonIts:
+                P.SeasonCurr = 0
+                P.SeasonType = not P.SeasonType
         p = P.SeasonCurr / P.SeasonIts
         sadd = P.SeasonSun - 2 * P.SeasonSun * p
         tadd = P.SeasonTemp - 2 * P.SeasonTemp * p
@@ -213,6 +218,22 @@ def ReCalcEnv(envp):
     P.EnvCurRad = pas_round(P.BioMut + radd)
     if P.EnvCurRad < 5:
         P.EnvCurRad = 5
+
+
+@njit(**_JIT)
+def CoolDown(envp):
+    """Light and temperature at the top and the bottom one lower, not below 0; the rows
+    follow at once. Before Restart the world after (user decision, 2026-10-27)."""
+    P = envp[0]
+    if P.Sun_Up > 0:
+        P.Sun_Up -= 1
+    if P.Sun_Down > 0:
+        P.Sun_Down -= 1
+    if P.Temp_Up > 0:
+        P.Temp_Up -= 1
+    if P.Temp_Down > 0:
+        P.Temp_Down -= 1
+    ReCalcEnv(envp, False)
 
 
 @njit(**_JIT)

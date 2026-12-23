@@ -1,9 +1,12 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "lifegenes"
+authors = [{name = "Sergey Inyutin"}]
+license = "AGPL-3.0-only"
+license-files = ["LICENSE"]
 dynamic = ["version"]   # backend/lifegenes/VERSION; its history is in Changelog.md
 description = "LifeGenes artificial-life simulator (web; descended from the Delphi LifeUltraLite)"
 requires-python = ">=3.11"

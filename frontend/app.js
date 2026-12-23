@@ -3,7 +3,7 @@ import {
   GRAPHS, NET_LATENCY, NET_TRAFFIC, PERF_PHASES, PERF_RENDER, drawGraph, drawLatency, drawPerf,
   drawPerfRender, drawTraffic, legendItems, periodLabel,
 } from './graphs.js';
-import { CellsView } from './cells2.js';
+import { CellsView, PART_RGB, alltimeRgb } from './cells2.js';
 import { NET_CAPACITY, NET_POINT_MS, createNetStats } from './netstats.js';
 import { Playout } from './playout.js';
 import { connectLive } from './ws.js';
@@ -187,6 +187,9 @@ const INDICATORS = {
   no_viruses: (v) => v && 'No viruses',
   gravity: (v) => v && 'Gravity',
   no_predators: (v) => v && 'No predators',
+  no_messages: (v) => v && 'No messages',
+  // Settings > Restart the world after: when this world ends
+  restart_after: (v) => v && `Restart at ${v >= 1e6 ? `${v / 1e6}M` : `${v / 1e3}k`}`,
   errors: (v) => v && 'Warning! Errors!',
 };
 
@@ -277,10 +280,14 @@ function onMessage(msg) {
     renderLive();
   } else if (msg.type === 'me') {
     const changed = me && (me.cell?.x !== msg.cell?.x || me.cell?.y !== msg.cell?.y);
+    const cellChanged = JSON.stringify(me?.cell) !== JSON.stringify(msg.cell);
     me = msg;
     renderLive();
-    zoomView.setSelected(msg.cell);
+    // the open zoom marks the selection with its packets (header.sel), in step with the
+    // followed cell
+    if (!msg.cell || !msg.view?.zoom.open) zoomView.setSelected(msg.cell);
     if (changed) redrawStill(); // the selection mark is drawn here, over the picture
+    if (cellChanged) liveCellDialog();
   } else if (msg.type === 'stats') {
     const next = mergeStats(msg.stats);
     if (next) renderStats(next);
@@ -566,6 +573,7 @@ const zoomView = new CellsView(zoomCanvas);
 // its packets, each played at its time (playout.js)
 const zoomPlayout = new Playout((header, bytes, when) => {
   if (!me?.view?.zoom.open) return;
+  if (header.sel !== undefined) zoomView.setSelected(header.sel);
   zoomView.update(header, bytes, when);
   net?.pictureShown(header.t);
 });
@@ -671,7 +679,7 @@ document.addEventListener('visibilitychange', () => {
     cellView.stop();
   } else {
     if (me?.view?.zoom.open) zoomView.start();
-    if (me?.cell?.cell) cellView.start();
+    if (me?.cell?.cell && !me.cell.track?.dead) cellView.start();
   }
 });
 
@@ -756,6 +764,7 @@ function renderView(view) {
   zoomPanel.style.setProperty('--zoom-w', z.w);
   zoomPanel.style.setProperty('--zoom-h', z.h);
   zoomPanel.style.setProperty('--zoom-cell', `${ZOOM_CELL_CSS * (z.scale || 1)}px`);
+  $('zoom-follow').setAttribute('aria-pressed', String(Boolean(z.follow)));
   if (!z.open) {
     zoomPlayout.clear();
     zoomView.clear();
@@ -1037,6 +1046,8 @@ $('zoom-close').addEventListener('click', () => {
   else sendZoom({ open: false });
 });
 $('zoom-open').addEventListener('click', () => sendZoom({ open: true }));
+// Follow: the zoom window moves with the selected cell; moving the window ends it
+$('zoom-follow').addEventListener('click', () => sendZoom({ follow: !me?.view?.zoom.follow }));
 
 // Pointer events, not mouse ones: a finger that scrolls the page cancels its pointer, so
 // scrolling over the picture is not a click.
@@ -1218,6 +1229,10 @@ function renderCell(info) {
   $('cell-coords').textContent = info ? `(${info.x}, ${info.y})` : '';
   if (!info) return;
   const { env, cell } = info;
+  // the panel follows its cell (track.py); once it has died, it keeps its last state
+  const dead = Boolean(info.track?.dead);
+  renderTrack($('cell-track'), info.track);
+  $('cell-info').classList.toggle('is-dead', dead);
   $('env-co').textContent = env.co;
   $('env-o').textContent = env.o;
   $('env-biod').textContent = env.biod;
@@ -1238,7 +1253,7 @@ function renderCell(info) {
     lastCellView = cell.view;
     const bytes = Uint8Array.from(atob(cell.view.cells), (ch) => ch.charCodeAt(0));
     cellView.update(cell.view.header, bytes);
-    if (document.hidden) cellView.stop();
+    if (document.hidden || dead) cellView.stop();
   }
   $('cell-age').textContent = cell.age;
   $('cell-mass').textContent = cell.mass;
@@ -1256,89 +1271,388 @@ function renderCell(info) {
   if (!geneChips.some((chip) => chip.matches(':hover'))) renderGeneDetail(selectedGene);
 }
 
+// What has become of the followed cell (divided, infected, died), in `node`.
+function renderTrack(node, track) {
+  node.hidden = !track?.note;
+  node.textContent = track?.note ?? '';
+  node.classList.toggle('is-dead', Boolean(track?.dead));
+}
+
 $('cell-close').addEventListener('click', () => live.send({ type: 'deselect' }));
 
-// Details window (Delphi: CellInfoForm). A snapshot, like the Delphi window; Refresh reloads.
+// Details window: the Current Cell Info (cellform.py), five tabs of blocks (picture,
+// fields, flags, bars, ledger, modules). While open it follows the cell as the panel does
+// (track.py): it reloads when the panel changes, at most once a second, keeping its tab,
+// scroll and pictures. Its pictures are drawn like the zoom (cells2.js) and run only
+// while their tab shows.
 const cellDialog = $('cell-dialog');
+const CELL_DIALOG_REFRESH_MS = 1000;
 let cellTab = 0;
-let cellTabs = null; // { buttons, panels } of the shown details
+let cellTabs = null; // { buttons, panels, titles } of the shown details
+let cellPictures = []; // [{ view, data, fig, panel, items, fresh }] of the shown details
+let cellPicturePool = null; // while the details are rebuilt: the old pictures, reused
+let cellDetailsText = null; // the details shown, as JSON: an unchanged reload does nothing
+let cellDetailsDead = false; // they are the last state of a cell that has died: still
+let cellDialogTimer = null;
+let cellDialogAt = 0;
+const SVG_NS = 'http://www.w3.org/2000/svg';
+// The colours of the swatches: what the cell is drawn with (cells2.js), and for what it
+// does not show, the temperature and the Shock (the shock resistance modules' colour)
+const SWATCH = { ...PART_RGB, temp: [255, 140, 60], shock: [170, 120, 255] };
+const ANATOMY_NARROW_PX = 560; // narrower: the labels below the picture, numbered
+
+function el(tag, cls, text) {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text !== undefined && text !== null) node.textContent = text;
+  return node;
+}
+
+// A colour square (round: a module): [r, g, b], a SWATCH name or a CSS colour; none: empty
+function swatch(color, round = false) {
+  const named = typeof color === 'string' ? SWATCH[color] : null;
+  const rgb = Array.isArray(color) ? color : named;
+  const css = rgb ? `rgb(${rgb.join(', ')})` : color;
+  const span = el('span', round ? 'swatch swatch-round' : 'swatch');
+  if (css) span.style.background = css;
+  else span.classList.add('swatch-none');
+  return span;
+}
 
 // All tabs are built at once and stacked (.tab-stack), so the window keeps one size.
-function renderCellDialog(details) {
+// `update`: the same window with newer details: the tab and the scroll stay, and so do
+// the pictures (their packets change).
+function renderCellDialog(details, update = false) {
+  const titles = details.tabs.map((tab) => tab.title).join('\n');
+  update = update && cellDialog.open && cellTabs?.titles === titles;
+  const scroll = $('cell-dialog-body').scrollTop;
+  if (update) cellPicturePool = cellPictures;
+  else stopCellPictures();
+  cellPictures = [];
+  cellDetailsDead = Boolean(details.track?.dead);
   $('cell-dialog-title').textContent = `${details.title} (${details.x}, ${details.y})`;
+  renderTrack($('cell-dialog-track'), details.track);
   cellTab = Math.min(cellTab, details.tabs.length - 1);
   const buttons = details.tabs.map((tab, i) => {
-    const btn = document.createElement('button');
+    const btn = el('button', '', tab.title);
     btn.type = 'button';
     btn.setAttribute('role', 'tab');
-    btn.textContent = tab.title;
     btn.addEventListener('click', () => selectCellTab(i));
     return btn;
   });
   const panels = details.tabs.map((tab) => {
-    const panel = document.createElement('div');
+    const panel = el('div', 'cell-tab');
     panel.setAttribute('role', 'tabpanel');
-    panel.append(...tab.groups.map(cellGroup));
+    for (const block of tab.blocks) {
+      const node = CELL_BLOCKS[block.type]?.(block, panel);
+      if (node) panel.append(node);
+    }
     return panel;
   });
-  const stack = document.createElement('div');
-  stack.className = 'tab-stack';
+  const stack = el('div', 'tab-stack');
   stack.append(...panels);
+  for (const p of cellPicturePool ?? []) p.view.stop(); // no longer there
+  cellPicturePool = null;
   $('cell-tabs').replaceChildren(...buttons);
   $('cell-dialog-body').replaceChildren(stack);
-  cellTabs = { buttons, panels };
-  selectCellTab(cellTab);
+  cellTabs = { buttons, panels, titles };
+  selectCellTab(cellTab, update ? scroll : 0);
+  if (update) startCellPictures();
 }
 
-function selectCellTab(index) {
+function selectCellTab(index, scroll = 0) {
   cellTab = index;
   cellTabs.buttons.forEach((btn, i) => btn.setAttribute('aria-selected', String(i === index)));
   cellTabs.panels.forEach((panel, i) => panel.classList.toggle('tab-off', i !== index));
-  $('cell-dialog-body').scrollTop = 0;
+  $('cell-dialog-body').scrollTop = scroll;
+  runCellPictures();
 }
 
-function cellGroup(group) {
-  const section = document.createElement('section');
-  section.className = 'cell-group';
-  const h = document.createElement('h4');
-  h.textContent = group.title;
-  const dl = document.createElement('dl');
-  dl.className = 'cell-fields';
-  for (const f of group.fields) {
-    const dt = document.createElement('dt');
-    dt.textContent = f.label;
-    const dd = document.createElement('dd');
-    dd.textContent = f.value || '—';
-    if (f.dim) dd.className = 'dim';
+// The cell enlarged; with labels (the Modules tab), upright and still, its parts named on
+// both sides with lines to them.
+function cellPicture(block, panel) {
+  const labelled = Boolean(block.labels);
+  const old = cellPicturePool?.shift();
+  if (old && Boolean(old.data.labels) === labelled) {
+    old.fresh = old.data.view.cells !== block.view.cells
+      || old.data.view.header.x0 !== block.view.header.x0
+      || old.data.view.header.y0 !== block.view.header.y0
+      || JSON.stringify(old.data.labels) !== JSON.stringify(block.labels);
+    old.data = block;
+    old.panel = panel;
+    cellPictures.push(old);
+    return old.fig;
+  }
+  if (old) old.view.stop();
+  const fig = el('figure', labelled ? 'cell-figure cell-anatomy' : 'cell-figure');
+  const canvas = el('canvas', 'cell-big');
+  canvas.setAttribute('role', 'img');
+  canvas.setAttribute('aria-label', labelled ? 'The cell with its parts named' : 'The cell, enlarged');
+  if (labelled) {
+    const pic = el('div', 'anatomy-pic');
+    pic.append(canvas);
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.classList.add('anatomy-lines');
+    svg.setAttribute('aria-hidden', 'true');
+    fig.append(el('ol', 'anatomy-list anatomy-left'), pic, el('ol', 'anatomy-list anatomy-right'), svg);
+  } else {
+    fig.append(canvas);
+  }
+  const view = new CellsView(canvas);
+  view.anatomy = labelled;
+  if (info) view.setPalette(info.colors);
+  cellPictures.push({ view, data: block, fig, panel, items: [], fresh: true });
+  return fig;
+}
+
+// After the window opens (the canvases have their sizes) or its details change: the new
+// packets, then the labels.
+function startCellPictures() {
+  for (const p of cellPictures) {
+    if (!p.fresh) continue;
+    p.fresh = false;
+    const { header, cells } = p.data.view;
+    p.view.update(header, Uint8Array.from(atob(cells), (ch) => ch.charCodeAt(0)));
+    if (p.data.labels) layoutAnatomy(p);
+  }
+  runCellPictures();
+}
+
+// Only the pictures of the tab shown are drawn, and none of a cell that has died.
+function runCellPictures() {
+  for (const p of cellPictures) {
+    if (!p.view.packet) continue;
+    if (cellDetailsDead || p.panel.classList.contains('tab-off') || !cellDialog.open) p.view.stop();
+    else p.view.start();
+  }
+}
+
+function stopCellPictures() {
+  for (const p of cellPictures) p.view.stop();
+  cellPictures = [];
+}
+
+// The labels of the parts the picture shows (CellsView.anatomyParts): those on its left
+// half on the left, the others on the right, each side from the top down, numbered.
+function layoutAnatomy(p) {
+  const [left, , right] = p.fig.children;
+  const half = p.view.canvas.clientWidth / 2;
+  const parts = p.view.anatomyParts().filter((q) => p.data.labels[q.key]);
+  const sides = [parts.filter((q) => q.x < half), parts.filter((q) => q.x >= half)];
+  let n = 0;
+  p.items = [];
+  sides.forEach((side, s) => {
+    side.sort((a, b) => a.y - b.y);
+    const list = s ? right : left;
+    list.replaceChildren(...side.map((q) => {
+      n += 1;
+      const li = el('li');
+      li.append(el('span', 'anatomy-num', String(n)), el('span', '', p.data.labels[q.key]));
+      p.items.push({ ...q, n, li, left: !s });
+      return li;
+    }));
+  });
+  drawAnatomyLines(p);
+}
+
+// Lines from the labels to the parts; narrow: numbered dots on the parts instead.
+function drawAnatomyLines(p) {
+  const { fig } = p;
+  const svg = fig.lastChild;
+  fig.classList.toggle('narrow', fig.clientWidth < ANATOMY_NARROW_PX);
+  const narrow = fig.classList.contains('narrow');
+  const fr = fig.getBoundingClientRect();
+  const cr = p.view.canvas.getBoundingClientRect();
+  svg.setAttribute('width', String(fr.width));
+  svg.setAttribute('height', String(fr.height));
+  svg.setAttribute('viewBox', `0 0 ${fr.width} ${fr.height}`);
+  const shapes = [];
+  const add = (tag, attrs, text) => {
+    const node = document.createElementNS(SVG_NS, tag);
+    for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v));
+    if (text) node.textContent = text;
+    shapes.push(node);
+  };
+  for (const q of p.items) {
+    const px = cr.left - fr.left + q.x;
+    const py = cr.top - fr.top + q.y;
+    if (narrow) {
+      add('circle', { cx: px, cy: py, r: 7, class: 'anatomy-dot' });
+      add('text', { x: px, y: py + 3.5, class: 'anatomy-dot-num' }, String(q.n));
+      continue;
+    }
+    const lr = q.li.getBoundingClientRect();
+    const ax = (q.left ? lr.right + 4 : lr.left - 4) - fr.left;
+    const ay = lr.top + lr.height / 2 - fr.top;
+    const bx = ax + (q.left ? 10 : -10);
+    add('path', { d: `M${ax},${ay} H${bx} L${px},${py}`, class: 'anatomy-line' });
+    add('circle', { cx: px, cy: py, r: 2.5, class: 'anatomy-point' });
+  }
+  svg.replaceChildren(...shapes);
+}
+
+const anatomyResize = new ResizeObserver(() => {
+  for (const p of cellPictures) if (p.data.labels && p.items.length) drawAnatomyLines(p);
+});
+anatomyResize.observe($('cell-dialog-body'));
+
+function cellFields(block) {
+  const section = el('section', 'cell-group');
+  if (block.title) section.append(el('h4', '', block.title));
+  const dl = el('dl', 'cell-fields');
+  for (const f of block.fields) {
+    const dt = el('dt', f.dim ? 'dim' : '', f.label);
+    const dd = el('dd', f.dim ? 'dim' : '');
+    if (f.swatch) dd.append(swatch(f.swatch));
+    dd.append(f.value || '—');
+    if (f.note) dd.append(el('small', 'cell-note', f.note));
     dl.append(dt, dd);
   }
-  section.append(h, dl);
-  if (group.flags) {
-    const flags = document.createElement('div');
-    flags.className = 'cell-flags';
-    flags.append(...group.flags.map((fl) => {
-      const span = document.createElement('span');
-      span.className = fl.on ? 'on' : '';
-      span.textContent = `${fl.on ? '✓' : '✕'} ${fl.label}`;
-      return span;
-    }));
-    section.append(flags);
-  }
+  section.append(dl);
   return section;
 }
 
+function cellFlags(block) {
+  const section = el('section', 'cell-group');
+  if (block.title) section.append(el('h4', '', block.title));
+  const flags = el('div', 'cell-flags');
+  flags.append(...block.flags.map((fl) => el('span', fl.on ? 'on' : '', `${fl.on ? '✓' : '✕'} ${fl.label}`)));
+  section.append(flags);
+  return section;
+}
+
+function cellBars(block) {
+  const box = el('div', 'cell-bars');
+  for (const b of block.bars) {
+    const row = el('div', 'bar-row');
+    const bar = el('div', `bar bar-${b.kind}`);
+    const fill = el('i');
+    fill.style.width = `${b.max > 0 ? Math.min(Math.max(b.value / b.max, 0), 1) * 100 : 0}%`;
+    bar.append(fill);
+    row.append(el('span', '', b.label), bar, el('small', '', `${b.value} / ${b.max}`));
+    box.append(row);
+  }
+  return box;
+}
+
+const signed = (v) => (v > 0 ? `+${v}` : String(v));
+
+// Energy balance: income above, expenses below; the rows that are not paid or got every
+// turn (an event, or not here now) grey, outside the balance.
+function cellLedger(block) {
+  const box = el('div', 'ledger');
+  const section = (title, rows) => {
+    const sec = el('section', 'cell-group');
+    sec.append(el('h4', '', title));
+    if (!rows.length) sec.append(el('p', 'empty', 'Nothing.'));
+    for (const r of rows) {
+      const row = el('div', `ledger-row ledger-${r.kind}`);
+      const label = el('span', 'ledger-label', r.label);
+      if (r.gene) label.append(el('small', 'ledger-gene', `gene ${r.gene}`));
+      row.append(label, el('span', 'ledger-amount', r.amount));
+      if (r.note) row.append(el('small', 'ledger-note', r.note));
+      sec.append(row);
+    }
+    return sec;
+  };
+  const t = block.total;
+  const sum = el('section', 'ledger-total');
+  const line = (label, value, cls = '') => {
+    const row = el('div', `ledger-row ${cls}`);
+    row.append(el('span', 'ledger-label', label), el('span', 'ledger-amount', value));
+    return row;
+  };
+  sum.append(
+    line('Income every turn', signed(t.income)),
+    line('Expenses every turn', signed(t.expenses)),
+    line('Balance per turn now', signed(t.net), t.net >= 0 ? 'ledger-plus' : 'ledger-minus'),
+    line('Energy now', `${t.energy} of ${t.cap}`),
+  );
+  box.append(section('Income', block.income), section('Expenses', block.expenses), sum,
+    el('p', 'cell-note ledger-legend', 'Grey: not every turn, outside the balance: when '
+      + 'something happens (a move, a message, a birth, an attack, a chance), or not here now.'));
+  return box;
+}
+
+// a module's colour, as the cell is drawn: the adult and child modules from /api/info, the
+// all-time modules by kind (cells2.js); the emergency module is not drawn
+function moduleRgb(m) {
+  if (!m.id || m.kind === 'emergency') return null;
+  if (m.kind === 'alltime') return alltimeRgb(m.id);
+  return info?.colors?.module?.[m.id] || null;
+}
+
+function cellModules(block) {
+  const list = el('ul', 'module-list');
+  for (const m of block.modules) {
+    const li = el('li', m.active ? 'module-item' : 'module-item off');
+    const body = el('div');
+    const head = el('div', 'module-head');
+    head.append(el('b', '', m.short), el('small', '', `${m.title} · gene ${m.gene} = ${m.id}`));
+    body.append(head);
+    if (m.text) body.append(el('p', '', m.text));
+    if (m.note) body.append(el('small', 'cell-note', m.note));
+    li.append(swatch(moduleRgb(m), true), body);
+    list.append(li);
+  }
+  return list;
+}
+
+const CELL_BLOCKS = {
+  picture: cellPicture,
+  fields: cellFields,
+  flags: cellFlags,
+  bars: cellBars,
+  ledger: cellLedger,
+  modules: cellModules,
+};
+
 async function openCellDialog() {
+  let details;
   try {
-    renderCellDialog(await api.cellDetails());
-    if (!cellDialog.open) cellDialog.showModal();
+    details = await api.cellDetails();
   } catch (e) {
     messageBox('Current Cell Info', 'The selected point has no living cell right now.');
+    return;
   }
+  cellDetailsText = JSON.stringify(details);
+  cellDialogAt = performance.now();
+  renderCellDialog(details);
+  if (!cellDialog.open) cellDialog.showModal();
+  startCellPictures();
+}
+
+// The panel has changed: reload the open window, at most once a second.
+function liveCellDialog() {
+  if (!cellDialog.open || cellDialogTimer) return;
+  const wait = Math.max(0, cellDialogAt + CELL_DIALOG_REFRESH_MS - performance.now());
+  cellDialogTimer = setTimeout(reloadCellDialog, wait);
+}
+
+async function reloadCellDialog() {
+  cellDialogTimer = null;
+  if (!cellDialog.open) return;
+  cellDialogAt = performance.now();
+  let details;
+  try {
+    details = await api.cellDetails();
+  } catch (e) {
+    return; // no cell at the selected point now: the window keeps what it shows
+  }
+  const text = JSON.stringify(details);
+  if (!cellDialog.open || text === cellDetailsText) return;
+  cellDetailsText = text;
+  renderCellDialog(details, true);
 }
 
 $('cell-details').addEventListener('click', openCellDialog);
-$('cell-dialog-refresh').addEventListener('click', openCellDialog);
 $('cell-dialog-close').addEventListener('click', () => cellDialog.close());
+cellDialog.addEventListener('close', () => {
+  clearTimeout(cellDialogTimer);
+  cellDialogTimer = null;
+  cellDetailsText = null;
+  stopCellPictures();
+});
 
 // --- Settings window (Delphi: ParamsForm, "World settings") -------------------------
 // Built once from the server's layout. Apply sends every field as shown, like Delphi's

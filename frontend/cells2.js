@@ -152,7 +152,7 @@ function collectiveOf(c) {
 }
 
 // All-time modules (DNA[8], DNA[9]; cellinfo._alltime_module_text), a colour per kind
-function alltimeRgb(v) {
+export function alltimeRgb(v) {
   if (v >= 1 && v <= 20) return [255, 210, 60];    // extra lifetime
   if (v === 21 || v === 22) return [255, 90, 120]; // rapid healing
   if (v >= 23 && v <= 32) return [255, 150, 50];   // energy accumulation before birth
@@ -167,6 +167,10 @@ function alltimeRgb(v) {
   if (v === 64) return [150, 110, 70];             // cuckoo
   return null;
 }
+
+// The colours of what the cell shows, for the legends of the Current Cell Info window
+export const PART_RGB = { co: P_CO, o: P_O, biod: P_BIOD, all: P_ALL,
+  predator: ARMOR_RGB[ARMOR.PREDATOR], virus: VIRUS_RGB, poison: WEAPON_GREEN };
 
 const mix = (a, b, t) => a.map((v, i) => Math.round(v + (b[i] - v) * t));
 const dim = (rgb, k) => rgb.map((v) => Math.round(v * k));
@@ -301,6 +305,9 @@ export class CellsView {
     this.omni = OMNI_FOODS;
     this.modules = null;
     this.frameMs = 0; // measured drawing time, for the lab page
+    // the cell upright (going down), its modules still and not breathing: for the labelled
+    // picture of the Current Cell Info window (anatomyParts)
+    this.anatomy = false;
     this.period = PERIOD_MS; // between packets, ms: the average of the measured gaps
     this.lastAt = 0; // when the last packet came
     this.len = lengths(this.period); // animation lengths of the current packet
@@ -401,6 +408,11 @@ export class CellsView {
         sensors: stride > O_SENSORS ? Math.min(bytes[o + O_SENSORS], 4) : 0,
         seed: hash(header.x0 + lx, header.y0 + ly),
       };
+      // the labelled picture: the cell at full size, so its modules and eyes show
+      if (this.anatomy && c.mass < 20) {
+        c.life = Math.round((c.life * 20) / Math.max(c.mass, 1));
+        c.mass = 20;
+      }
       c.weapons = weaponsOf(c);
       c.collective = collectiveOf(c);
       const moving = c.ev & EV.MOVE && c.moveDir;
@@ -558,6 +570,13 @@ export class CellsView {
   // its last place (carry). An attacker turns when its attack starts and strikes after
   // the turn (fx.attack.blow); c.turnFrom: when the turn starts, ms after the packet.
   turn(c, face, before) {
+    if (this.anatomy) {
+      c.angle = 0;
+      c.angle0 = 0;
+      c.turnFrom = 0;
+      c.turnLen = 1;
+      return;
+    }
     const a = c.fx.attack;
     const aim = Boolean(a?.aim && !(c.ev & EV.MOVE));
     let dir = face >= 1 && face <= 4 ? face : (c.ev & EV.MOVE ? c.moveDir : 0);
@@ -886,7 +905,7 @@ export class CellsView {
   drawCell(c, x, y, S, scale, age, now) {
     const { ctx } = this;
     const virus = Boolean(c.flags & F.VIRUS);
-    const breathe = 1 + 0.035 * Math.sin(now / 520 + c.seed * 6.283);
+    const breathe = this.anatomy ? 1 : 1 + 0.035 * Math.sin(now / 520 + c.seed * 6.283);
     const m = this.sizeAt(c, age);
     const r0 = this.bodyRadius(m, S);
     const k = scale * breathe;
@@ -1065,7 +1084,7 @@ export class CellsView {
   // How much the modules drift (0..1): not while the cell moves; after it stops, the
   // drift comes back gradually.
   drift(c, age) {
-    if (c.ev & EV.MOVE) return 0;
+    if (this.anatomy || c.ev & EV.MOVE) return 0;
     return c.wasStill || !this.animate ? 1 : easeOut(clamp(age / DRIFT_IN_MS, 0, 1));
   }
 
@@ -1324,6 +1343,60 @@ export class CellsView {
       ctx.arc(x + Math.cos(ang) * rr * 1.2, y + Math.sin(ang) * rr * 1.2, Math.max(0.7, S * 0.04), 0, Math.PI * 2);
       ctx.fill();
     }
+  }
+
+  // Where the parts of the first cell inside the border are drawn (anatomy mode: upright,
+  // still), in CSS pixels of the canvas: [{key, x, y}] for those it shows. Keys: body,
+  // extra (an omnivore's extra food), membrane (chemical protection), armor, tentacles,
+  // child, mod1, mod2 (modules), at1, at2 (all-time modules), memory, eyes, weapon0..2
+  // (the food's and the adult modules' weapons). The places follow drawCell and its parts.
+  anatomyParts() {
+    const pk = this.packet;
+    const c = this.cells.find((o) => o.lx === 1 && o.ly === 1 && o.flags & F.ALIVE);
+    if (!pk || !c) return [];
+    const S = this.canvas.width / (pk.w - 2);
+    const css = this.canvas.clientWidth / this.canvas.width;
+    const x = 0.5 * S;
+    const y = 0.5 * S;
+    const r = this.bodyRadius(clamp(c.mass, 1, 20), S);
+    const virus = Boolean(c.flags & F.VIRUS);
+    const parts = [];
+    const put = (key, ox, oy) => parts.push({ key, x: (x + ox) * css, y: (y + oy) * css });
+    put('body', -0.62 * r, -0.15 * r);
+    if (this.extraColor(c)) put('extra', 0.62 * r, 0.55 * r);
+    if (!virus && PROTECTION[c.prot]) put('membrane', 0.71 * r, -0.71 * r);
+    const adult = Boolean(c.flags & F.MATURE);
+    const lw = adult ? Math.max(1.5, S * 0.085) : Math.max(0.8, S * 0.03);
+    if (armorOf(c)) {
+      const a = (7.5 / ARMOR_SPIKES) * Math.PI * 2; // a spike at the left
+      const out = r + lw / 2 + Math.max(1.2, r * 0.16 + S * 0.02) * 0.7;
+      put('armor', Math.cos(a) * out, Math.sin(a) * out);
+    }
+    if (c.collective && r > S * 0.12) {
+      const a = c.seed * 6.283;
+      const out = r + (r * 0.38 + S * 0.05) * 0.8;
+      put('tentacles', Math.cos(a) * out, Math.sin(a) * out);
+    }
+    if (r > S * 0.15) {
+      if (adult) {
+        if (c.mods[1]) put('mod1', -0.38 * r, 0.22 * r);
+        if (c.mods[2]) put('mod2', 0.38 * r, 0.22 * r);
+      } else if (c.mods[0]) {
+        put('child', 0, 0.25 * r);
+      }
+      if (alltimeRgb(c.at[0])) put('at1', -0.3 * r, -0.5 * r);
+      if (alltimeRgb(c.at[1])) put('at2', 0.3 * r, -0.5 * r);
+      if (c.flags & F.MEMORY && r > S * 0.24) put('memory', 0, -0.28 * r);
+    }
+    if (c.sensors > 0 && clamp(c.mass, 1, 20) >= EYES_FROM_MASS) {
+      const [ex, ey] = EYES[c.sensors][0];
+      put('eyes', ex * r, ey * r);
+    }
+    for (const { w, slot, at } of c.weapons) {
+      const d = r + (S * 0.05 + r * 0.5) * WEAPON[w][2] * 0.7;
+      put(`weapon${slot}`, -Math.sin(at) * d, Math.cos(at) * d);
+    }
+    return parts;
   }
 
   drawSelection(S, now) {

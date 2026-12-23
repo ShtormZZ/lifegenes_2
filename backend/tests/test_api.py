@@ -75,7 +75,7 @@ def test_status_and_step(client):
     st2 = client.post("/api/control/step").json()
     assert st2["its"] == st["its"] + 1
     assert "stats" in st and "stats" not in st2   # the page gets them over the WebSocket
-    assert set(st2["indicators"]) == {"season", "flow", "no_viruses", "gravity", "no_predators", "errors"}
+    assert set(st2["indicators"]) == {"season", "flow", "no_viruses", "gravity", "no_predators", "no_messages", "restart_after", "errors"}
 
 
 def test_unknown_control(client):

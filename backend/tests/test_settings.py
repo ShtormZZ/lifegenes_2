@@ -122,6 +122,30 @@ def test_gravity_predators_and_diffusion_switches():
     assert P["Gravity"] == 0
 
 
+def test_messages_switch_is_off_by_default_and_in_random_worlds():
+    # user decision, 2026-10-26
+    from lifegenes.environment import RandomParams
+    envp = envp_defaults()
+    assert read_settings(envp)["NoMessages"] is False
+    apply_settings(envp, validate({"NoMessages": True}))
+    assert envp[0]["NoMessages"]
+    RandomParams(envp)
+    assert not envp[0]["NoMessages"]
+
+
+def test_restart_after_is_off_by_default_and_random_worlds_keep_it():
+    # user decision, 2026-10-27
+    from lifegenes.environment import RandomParams
+    envp = envp_defaults()
+    assert read_settings(envp)["RestartAfter"] == 0
+    assert [o["value"] for o in FIELDS["RestartAfter"]["options"]] == [0, 100_000, 500_000, 1_000_000]
+    apply_settings(envp, validate({"RestartAfter": 500_000}))
+    RandomParams(envp)
+    assert envp[0]["RestartAfter"] == 500_000
+    with pytest.raises(ValueError):
+        validate({"RestartAfter": 1234})
+
+
 def test_omnivores_switch_sets_all_six():
     # food 7..12 (user decision, 2026-10-17)
     envp = envp_defaults()

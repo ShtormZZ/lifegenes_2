@@ -8,7 +8,7 @@ from the numbers in `Stats.to_json()` (the first history) and `Stats.history_jso
 import numpy as np
 from numba import njit
 
-from .constants import EnvX, EnvY
+from .constants import SENS_INNER_LAST, SENS_LAST, SENS_LOOK_LAST, EnvX, EnvY
 
 STAT_EVERY = 50  # WorkFlow: `Its mod 50 = 0` -> DoStat
 
@@ -109,11 +109,11 @@ def DoStatCounts(BioMass, EnvO, EnvCO, EnvBI):
                 c[F_MSG_RCVD] += 1
             for k in range(21, 25):
                 s = B.DNA[k]
-                if 1 <= s <= 100:
+                if 1 <= s <= SENS_INNER_LAST:
                     c[F_SENSORS] += 1
-                elif 101 <= s <= 190:
+                elif SENS_INNER_LAST < s <= SENS_LOOK_LAST:
                     c[F_SENSORS] += 2
-                elif 191 <= s <= 203:
+                elif SENS_LOOK_LAST < s <= SENS_LAST:
                     c[F_SENSORS] += 3
     return c
 

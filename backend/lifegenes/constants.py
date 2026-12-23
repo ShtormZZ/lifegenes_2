@@ -41,10 +41,13 @@ OMNI_FIRST = 7
 OMNI_LAST = 12
 OMNI_MAIN = np.array([0, 1, 2, 5, 2, 5], dtype=np.int64)       # food 7..12
 OMNI_EXTRA = np.array([5, 2, 5, 2, 1, 0], dtype=np.int64)
-OMNI_MAIN_PCT = 75
-OMNI_EXTRA_PCT = np.array([50, 50, 75, 75, 50, 50], dtype=np.int64)
+OMNI_MAIN_PCT = 70
+OMNI_EXTRA_PCT = np.array([50, 50, 80, 80, 50, 50], dtype=np.int64)
 # The colour index of a Doomsday virus (DNA[2] = 99) in the BIOCOLOR tables (Delphi: 7).
 FOOD_VIRUS = 13
+# A Doomsday virus feeds while its evolution tree is below this (user decision, 2026-10-27;
+# was 3).
+DOOMSDAY_EVO_MAX = 5
 
 # Delphi: Globals.pas, [0..6]; then the omnivores (7..12, 2026-10-17: the colour of the
 # main food, its hue turned by 20 degrees, the other way for 11 and 12) and the Doomsday
@@ -83,7 +86,16 @@ BIRTHCOLOR_B = np.array([240, 0, 250, 240, 140, 160, 180, 200, 200, 0, 180, 240,
 # adult 69..71 added 2026-09-29; child 17 added 2026-09-30; child 18, 19 added 2026-10-06).
 # Gene 7 packs two favourite directions in its halves, up to 255 (2026-10-16; was 26).
 # Gene 2 (food) goes up to 12: 7..12 are the omnivores (2026-10-17; was 6).
-DNAVar = np.array([0, 255, 12, 5, 14, 25, 10, 255, 64, 64, 255, 255, 15, 19, 71, 71, 255, 255, 255, 255, 100, 203, 203, 203, 203], dtype=np.uint8)
+# Sensor genes 21..24 go up to SENS_LAST (2026-10-26; was 203).
+DNAVar = np.array([0, 255, 12, 5, 14, 25, 10, 255, 64, 64, 255, 255, 15, 19, 71, 71, 255, 255, 255, 255, 100, 200, 200, 200, 200], dtype=np.uint8)
+# Sensor genes (DNA 21..24): 0 disabled; 1..100 the cell itself (1 Energy a turn),
+# 101..168 the chemistry, light and temperature here and 169..187 the place in the
+# favourite direction (2 Energy), 188..200 the 4 neighbours (3 Energy). The neighbours were
+# 191..203 until 2026-10-26, when the unused 188..190 (always false) went (user decision).
+SENS_INNER_LAST = 100
+SENS_ENV_LAST = 168
+SENS_LOOK_LAST = 187
+SENS_LAST = 200
 # Delphi: Unit1.pas, [1..43] (index 0 is padding)
 PIC1 = np.array([0, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 5, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9, 9, 9, 0], dtype=np.uint8)
 # Delphi: Unit1.pas, [1..43] (index 0 is padding)

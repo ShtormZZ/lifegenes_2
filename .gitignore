@@ -27,6 +27,9 @@ htmlcov/
 .mypy_cache/
 .ruff_cache/
 
+# Local Markdown notes and plans
+/docs/**/*.md
+
 # Output of backend/tools/snapshot.py (PNGs in the root; pictures elsewhere stay tracked)
 /*.png
 
